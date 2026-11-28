@@ -65,11 +65,11 @@ Pin a repository install with `--ref herald/v<version>`. To hack on it, clone th
 Center, or the settings screen itself.
 
 - **Speech** — the master switch; whether the desktop app, browser tabs, and phones act on it; the
-  voice source (the daemon Mac's `say` voices, or this device's browser voice), which voice, the
-  speed; a test button. To add Mac voices, install them on the daemon Mac under System Settings ›
-  Accessibility › Spoken Content. These are shared by every device connected to the daemon, and each
-  device follows its own switch. *Mute here* in the panel silences just the device you are on until
-  the app restarts.
+  voice source (the daemon Mac's `say` voices, local `kokoro` neural TTS if `kokoro` is installed on
+  the daemon, or this device's browser voice), which voice, the speed; a test button. To add Mac
+  voices, install them on the daemon Mac under System Settings › Accessibility › Spoken Content.
+  These are shared by every device connected to the daemon, and each device follows its own switch.
+  *Mute here* in the panel silences just the device you are on until the app restarts.
 - **Summaries** — the model that writes them, the prompt they are written from, whether the helper
   sessions are deleted, and which kinds of event are announced: questions, plan approvals, tool
   permissions, finished turns, errors. A kind that is switched off still appears in the panel,

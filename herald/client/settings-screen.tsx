@@ -98,12 +98,13 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
     return [{ label: "System default", value: "" }, ...options];
   }, [voices, settings]);
 
-  // ---- the daemon Mac's voices ---------------------------------------------
-  const fetchSayVoices = useRpc(listSpeechVoices);
+  // ---- the daemon's voices (macOS `say` and local `kokoro`) ----------------
+  const fetchDaemonVoices = useRpc(listSpeechVoices);
   const [sayVoices, setSayVoices] = useState<{ available: boolean; voices: SpeechVoice[] } | null>(null);
+  const [kokoroVoices, setKokoroVoices] = useState<{ available: boolean; voices: SpeechVoice[] } | null>(null);
   useEffect(() => {
     let cancelled = false;
-    fetchSayVoices({})
+    fetchDaemonVoices({ engine: "say" })
       .then((result) => {
         if (!cancelled) setSayVoices(result);
       })
@@ -111,10 +112,18 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
         console.warn("[herald] could not list say voices", caught);
         if (!cancelled) setSayVoices({ available: false, voices: [] });
       });
+    fetchDaemonVoices({ engine: "kokoro" })
+      .then((result) => {
+        if (!cancelled) setKokoroVoices(result);
+      })
+      .catch((caught: unknown) => {
+        console.warn("[herald] could not list kokoro voices", caught);
+        if (!cancelled) setKokoroVoices({ available: false, voices: [] });
+      });
     return () => {
       cancelled = true;
     };
-  }, [fetchSayVoices]);
+  }, [fetchDaemonVoices]);
   const sayVoiceOptions = useMemo((): PickerOption[] => {
     const options: PickerOption[] = (sayVoices?.voices ?? []).map((voice) => ({
       label: voice.name,
@@ -127,6 +136,18 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
     }
     return [{ label: "The Mac's default voice", value: "" }, ...options];
   }, [sayVoices, settings]);
+  const kokoroVoiceOptions = useMemo((): PickerOption[] => {
+    const options: PickerOption[] = (kokoroVoices?.voices ?? []).map((voice) => ({
+      label: voice.name,
+      value: voice.name,
+      detail: voice.lang,
+    }));
+    const current = settings.status === "ready" ? settings.values.kokoroVoice : "";
+    if (current !== "" && !options.some((option) => option.value === current)) {
+      options.unshift({ label: current, value: current, detail: "not installed on the daemon" });
+    }
+    return [{ label: "Kokoro's default voice", value: "" }, ...options];
+  }, [kokoroVoices, settings]);
 
   const [testing, setTesting] = useState(false);
   const onTest = useCallback(
@@ -286,6 +307,10 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
                   label: sayVoices?.available === false ? "The daemon Mac (say) — not available" : "The daemon Mac (say)",
                   value: "say",
                 },
+                {
+                  label: kokoroVoices?.available === false ? "Local Kokoro (kokoro) — not installed" : "Local Kokoro (kokoro)",
+                  value: "kokoro",
+                },
                 { label: "This device's browser voice", value: "web" },
               ]}
               disabled={speech === null}
@@ -301,6 +326,19 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
                 options={sayVoiceOptions}
                 disabled={sayVoices === null || !sayVoices.available}
                 onSelect={(value) => void saveSpeech({ sayVoice: value })}
+                theme={theme}
+                compact={layout.compact}
+              />
+            ) : speech?.engine === "kokoro" ? (
+              <OptionPicker
+                label="Kokoro voice"
+                hint="Local neural TTS rendered by `kokoro` on the daemon."
+                title="Kokoro voice"
+                searchPlaceholder="Search voices, languages, or gender"
+                value={speech.kokoroVoice}
+                options={kokoroVoiceOptions}
+                disabled={kokoroVoices === null || !kokoroVoices.available}
+                onSelect={(value) => void saveSpeech({ kokoroVoice: value })}
                 theme={theme}
                 compact={layout.compact}
               />

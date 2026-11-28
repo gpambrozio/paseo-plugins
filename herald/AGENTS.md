@@ -30,6 +30,7 @@ compile time. This file covers only what is specific to `herald`.
 | `server/config.ts`           | `$PASEO_HOME/plugin-data/herald/config.json`, read on every event.                     |
 | `server/data-dir.ts`         | `$PASEO_HOME/plugin-data/herald/`, and moving the plugin's files out of `plugins/`.     |
 | `server/say.ts`              | `say` on the daemon Mac, driven for its voices: text in on stdin, a WAV out, bytes back. |
+| `server/kokoro.ts`           | Local `kokoro` neural TTS on the daemon: text in on stdin, a WAV out, bytes back.       |
 | `client/announcer.ts`        | The poll-and-speak loop that runs while the app is open, panel or no panel.            |
 | `client/herald.tsx`          | The screen: the waiting list as cards, focused on the `agent` param when given.         |
 | `client/sidebar.tsx`         | The sidebar row with its waiting count, and the popover the count opens.                |

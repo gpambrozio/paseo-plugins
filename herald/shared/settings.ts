@@ -16,11 +16,12 @@ export type RateOption = (typeof RATE_OPTIONS)[number];
 
 /**
  * Where the voice comes from. `say` has the daemon Mac render the sentence
- * with its own voices and the app play the audio; `web` is the browser's own
- * speech synthesis, which every web client has but which sounds worse. `say`
- * falls back to `web` when the daemon is not a Mac or the render fails.
+ * with its own voices and the app play the audio; `kokoro` renders locally on
+ * the daemon via `kokoro` (kokoro-cli) neural TTS; `web` is the browser's own
+ * speech synthesis, which every web client has but which sounds worse. Daemon
+ * engines fall back to `web` when unavailable or when a render fails.
  */
-export const SPEECH_ENGINES = ["say", "web"] as const;
+export const SPEECH_ENGINES = ["say", "kokoro", "web"] as const;
 export type SpeechEngine = (typeof SPEECH_ENGINES)[number];
 
 export const speechSettings = defineSettings({
@@ -39,6 +40,8 @@ export const speechSettings = defineSettings({
     engine: z.enum(SPEECH_ENGINES).default("say"),
     /** A `say` voice on the daemon Mac by name, or empty for its default. */
     sayVoice: z.string().default(""),
+    /** A `kokoro` voice id on the daemon (e.g. `am_michael`), or empty for its default. */
+    kokoroVoice: z.string().default(""),
     /** A browser voice by name, or empty for the platform default. Used by the `web` engine. */
     voice: z.string().default(""),
     /** Speech rate as a multiplier; kept as a string because it is picked from a list. */
@@ -55,6 +58,7 @@ export const DEFAULT_SPEECH: SpeechSettings = {
   vibrateOnMobile: false,
   engine: "say",
   sayVoice: "",
+  kokoroVoice: "",
   voice: "",
   rate: "1",
 };

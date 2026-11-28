@@ -85,18 +85,23 @@ export const listAttention = defineRpc({
 // ---------------------------------------------------------------------------
 // Speech rendered on the daemon
 
+export const DAEMON_SPEECH_ENGINES = ["say", "kokoro"] as const;
+export type DaemonSpeechEngine = (typeof DAEMON_SPEECH_ENGINES)[number];
+
 export const SpeechVoiceSchema = z.object({ name: z.string(), lang: z.string() });
 export type SpeechVoice = z.infer<typeof SpeechVoiceSchema>;
 
 /**
- * The daemon Mac's `say` voices, and whether `say` is there at all. The app
- * cannot run a command, but the daemon can, and its voices are better than
- * the browser's; so the daemon renders the sentence to audio and the app plays
+ * The daemon's speech voices (`say` on macOS, or local `kokoro` neural TTS),
+ * and whether that engine is available. The app cannot run a command, but the
+ * daemon can; so the daemon renders the sentence to audio and the app plays
  * the bytes.
  */
 export const listSpeechVoices = defineRpc({
   name: "herald.speech.voices",
-  input: z.object({}),
+  input: z.object({
+    engine: z.enum(DAEMON_SPEECH_ENGINES).default("say"),
+  }),
   output: z.object({ available: z.boolean(), voices: z.array(SpeechVoiceSchema) }),
 });
 
@@ -105,8 +110,9 @@ export const MAX_SPEECH_CHARS = 2000;
 export const renderSpeech = defineRpc({
   name: "herald.speech.render",
   input: z.object({
+    engine: z.enum(DAEMON_SPEECH_ENGINES).default("say"),
     text: z.string().min(1).max(MAX_SPEECH_CHARS),
-    /** A `say` voice name, or empty for the Mac's default. */
+    /** A voice name for the chosen engine, or empty for its default. */
     voice: z.string().default(""),
     /** A multiplier on the voice's natural pace. */
     rate: z.number().min(0.5).max(2).default(1),
