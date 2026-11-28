@@ -173,7 +173,7 @@ export const DEFAULT_SUMMARY_PROMPT = [
   "",
   "What the agent said: {{output}}",
   "",
-  "Write what should be spoken: one or two sentences, under 35 words, plain text with no markdown, no code, and no file paths unless nothing else identifies the work. Start with the agent's name as given above, so the listener knows which piece of work this is about. For a question, say what is being asked and the choices. For finished work, say what was done and whether anything is left for the user. For a permission, say what the agent wants to do.",
+  "Write what should be spoken: one or two sentences, under 35 words, plain text with no markdown, no code, and no file paths unless nothing else identifies the work. Write for a speech synthesizer: turn camelCase, snake_case, and kebab-case names into plain words, space out initialisms (like P R, A P I, C I, U R L), and spell tricky technical terms or version numbers as they sound. Start with the agent's name as given above, so the listener knows which piece of work this is about. For a question, say what is being asked and the choices. For finished work, say what was done and whether anything is left for the user. For a permission, say what the agent wants to do.",
   "",
   'Reply with exactly one JSON object shaped like {"speech": "..."} — the key must be "speech", no code fences, nothing before or after it.',
 ].join("\n");
