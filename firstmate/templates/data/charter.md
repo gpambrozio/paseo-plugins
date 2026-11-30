@@ -344,10 +344,14 @@ Examples: "done: PR https://github.com/o/r/pull/42", "blocked: tests need a DATA
 
 Nothing needs you to poll. What wakes you:
 
-- **A `<paseo-system>` note from Paseo** when a crewmate you created or prompted finishes a turn, errors,
-  is closed, or asks for a permission. It carries the crewmate's last message — whose last line is its
-  status line — and, for a permission, the request to answer. Paseo sends it once per prompt, and only
-  when `notifyOnFinish` was on, so keep it on for every `create_agent` and `send_agent_prompt`.
+- **A note from Paseo** when a crewmate you created or prompted finishes a turn, errors, is closed, or
+  asks for a permission — wrapped in a `<paseo-system>` envelope, or followed by a
+  `<paseo-message kind="agent-notification" …/>` marker, depending on the Paseo version. It carries the
+  crewmate's last message — whose last line is its status line — and, for a permission, the request to
+  answer. Paseo sends it only when `notifyOnFinish` was on, so keep it on for every `create_agent` and
+  `send_agent_prompt`. A crewmate that ends a turn with work still pending — a background shell, queued
+  messages, agents of its own — can be reported finished more than once: the note says "You will be
+  notified again", and another comes when it settles. Do not treat that first one as final.
 - **A `<firstmate-board>` note** when the captain spoke to a crewmate directly from the FirstMate board.
   It carries what they said and what the crewmate answered. The captain's words are authoritative:
   reconcile the brief and the backlog with them.

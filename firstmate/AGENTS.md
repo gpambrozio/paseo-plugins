@@ -102,7 +102,7 @@ What that costs:
 
 FirstMate's "zero-token supervision" was a bash watcher sleeping on status files. Paseo already has it:
 when an agent creates or prompts another through the MCP tools with `notifyOnFinish` (on by default
-for agent-scoped calls), the daemon sends the creator a `<paseo-system>` note when the child finishes,
+for agent-scoped calls), the daemon sends the creator a note when the child finishes,
 errors, is closed or asks for a permission — with the child's last message, delivered with the same
 `activeTurnBehavior: "steer"` described under *Sending without interrupting*. The charter tells the first
 mate to keep it on and to read the crewmate's **status line**, the last line of that message.
@@ -120,8 +120,16 @@ Two gaps, and what fills them:
 - **Nothing wakes a first mate whose crew went quiet.** The charter has it keep one `create_heartbeat`
   while work is under way.
 
-The notification watches once per prompt. A crewmate prompted by hand in its own tab is not watched
-by anyone; the heartbeat is what catches it.
+The notification watches the prompt it was asked for — from Paseo 0.18.2 until the crewmate settles, so
+one that ends a turn with work still pending is reported finished, with "You will be notified again",
+and again when it settles; the charter tells the first mate not to take the first as final. A crewmate
+prompted by hand in its own tab is not watched by anyone; the heartbeat is what catches it.
+
+The note is a `<paseo-system>` envelope up to Paseo 0.18.1, and from 0.18.2 the body followed by a
+`<paseo-message kind="agent-notification" …/>` marker; the charter describes both. In the first mate's
+timeline it is a tool call either way — `agent_message`, whose text says what happened, and from 0.18.2
+`agent_finished`, `agent_errored`, `agent_needs_permission` or `agent_closed`, labelled with only the
+crewmate's title — so `toolSummary` (`client/transcript-rows.ts`) adds the verb to the new ones.
 
 ## Sending without interrupting
 
@@ -339,15 +347,15 @@ Two defences keep a watch message honest, and both are needed:
 
 - **What a script prints cannot write a tag.** `quoted` (`server/watches.ts`) turns the `<` of anything
   tag-shaped into `&lt;`, stdout and stderr alike — not only the watch's own tags but `<firstmate-board>`,
-  `<paseo-system>` and whatever envelope comes next, since the charter tells the first mate to trust
+  `<paseo-system>`, `<paseo-message>` and whatever envelope comes next, since the charter tells the first mate to trust
   those.
 - **The chat folds only what the plugin sent.** A watch message goes out with a `messageId` starting
   `firstmate-watch-` (`WATCH_MESSAGE_ID_PREFIX`), which the daemon records as the timeline item's
   `clientMessageId` (`agent-prompt.ts` in Paseo). `watchSummary` (`client/transcript-rows.ts`) folds a
   message into one line naming the watches only when it carries that id and is watch-shaped; the captain's
   words, even a pasted watch block, stay as they are. A timeline rebuilt without the id shows a watch
-  message in full rather than hiding anything. `<paseo-system>` and `<firstmate-board>` notes are still
-  recognised by their text alone.
+  message in full rather than hiding anything. `<firstmate-board>` notes are still recognised by their
+  text alone, and so is a `<paseo-system>` one, should one arrive as a plain message.
 
 **The timer has no Paseo handle of its own.** The plugin API passes `paseo` only to RPC handlers and hooks —
 but it is one object per plugin process (`plugin-process.ts` in Paseo creates it once), so
@@ -702,15 +710,16 @@ violation, and the daemon closes the socket every other call from the plugin rid
 Paseo's sidebar puts a workspace in "Ready to review" while one of its agents has `requiresAttention`
 set, which the daemon does on every running → idle transition (`attentionReason: "finished"`), and
 leaves it there until someone looks at the agent. Nobody looks at a crewmate in Paseo — the first mate
-reads about it in the `<paseo-system>` finish note — so without help every crewmate the first mate
+reads about it in Paseo's finish note — so without help every crewmate the first mate
 ever ran piled up there.
 
-**The note is not in any timeline a plugin can read.** The daemon drops every user message that is a
-whole `<paseo-system>` envelope (`isSystemInjectedEnvelope` in Paseo's agent manager) before recording
-it, so neither the agent's timeline nor `paseo logs` ever shows one, even though the provider's
-own session holds every note. The first version parsed the notes out of the hook's timeline and so
-never cleared anything. Checked on the live 0.9.1 daemon: the first mate's Claude session held 23 notes,
-its Paseo timeline none.
+**The note is not a signal a plugin can rely on.** On the 0.9 daemon the first version was written for,
+the daemon dropped every user message that was a whole `<paseo-system>` envelope before recording it, so
+the timeline never showed one, even though the provider's own session held every note — that version
+parsed the notes out of the hook's timeline and so never cleared anything (checked on the live 0.9.1
+daemon: the first mate's Claude session held 23 notes, its Paseo timeline none). Later daemons record the
+note as a tool call whose name and shape changed again in 0.18.2 (see *Supervision is Paseo's*), so
+matching it is a bet on Paseo's internal format either way.
 
 So `server/crew-seen.ts` goes by time. It hooks **the first mate's** `agent.turn.before` and
 `agent.turn.after`: when a first-mate turn *completes*, every crewmate the first mate created
