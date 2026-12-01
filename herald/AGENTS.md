@@ -30,7 +30,10 @@ compile time. This file covers only what is specific to `herald`.
 | `server/config.ts`           | `$PASEO_HOME/plugin-data/herald/config.json`, read on every event.                     |
 | `server/data-dir.ts`         | `$PASEO_HOME/plugin-data/herald/`, and moving the plugin's files out of `plugins/`.     |
 | `server/say.ts`              | `say` on the daemon Mac, driven for its voices: text in on stdin, a WAV out, bytes back. |
+| `server/kokoro.ts`           | Local `kokoro` (`kokoro-cli`) neural TTS on the daemon: text in on stdin, a WAV out, bytes back. |
+| `server/normalize.ts`        | Spoken-text normalization for `say` and `kokoro`: acronyms, plural initialisms, camelCase, versions. |
 | `client/announcer.ts`        | The poll-and-speak loop that runs while the app is open, panel or no panel.            |
+| `client/kokoro-voices.ts`    | Deferred Kokoro voice loading and error state for Settings so visiting on another engine never invokes `kokoro`. |
 | `client/herald.tsx`          | The screen: the waiting list as cards, focused on the `agent` param when given.         |
 | `client/sidebar.tsx`         | The sidebar row with its waiting count, and the popover the count opens.                |
 | `client/waiting.ts`          | The one query the screen, the row and the popover all read, and its agent-stream nudge. |
@@ -337,17 +340,25 @@ call — the file mirrors the map, it is not a log, so writing the latest state 
 
 Plugin client code has no audio module: not from the host's module list, not from React Native core.
 What it has are two browser globals, both confined to `client/web.ts`: the audio element and the Web
-Speech API. Two engines are built on them, chosen by the `engine` setting:
+Speech API. Three engines are built on them, chosen by the `engine` setting:
 
 - **`say` (default).** The app cannot run a command, but the daemon can. `herald.speech.render` has
-  the daemon Mac run `say -o … --file-format=WAVE` with the sentence on stdin, and returns the WAV as
-  base64; the client plays it through `new Audio(dataUrl)`. That is how the Mac's voices — far
-  better than a browser's — reach the desktop app and any browser tab, wherever they are. Rendered at
-  16 kHz mono so a long sentence stays well under a megabyte on the wire. Nothing plays on the
-  daemon. Not a Mac, no `say`, an unknown voice, or a refused playback: the announcer logs once and
-  falls through to the browser voice.
-- **`web`.** The Web Speech API, with this device's voices. The fallback, and the choice for a
-  daemon that is not a Mac.
+  the daemon Mac run `say -o … --file-format=WAVE` with the normalized sentence on stdin, and returns
+  the WAV as base64; the client plays it through `new Audio(dataUrl)`. That is how the Mac's voices
+  — far better than a browser's — reach the desktop app and any browser tab, wherever they are.
+  Rendered at 16 kHz mono so a long sentence stays well under a megabyte on the wire. Nothing plays
+  on the daemon. Not a Mac, no `say`, an unknown voice, or a refused playback: the announcer logs
+  once and falls through to the browser voice.
+- **`kokoro`.** Optional local neural TTS via [`kokoro-cli`](https://pypi.org/project/kokoro-cli/)
+  (`kokoro speak -o … -f wav`, with `--speed` always passed so normal rate `1` overrides any
+  persisted `kokoro config --speed`). Both `say` and `kokoro` run the sentence through
+  `normalizeForSpeech` in `server/normalize.ts` first. Because `kokoro voices` initializes the
+  inference engine and downloads ~121 MB of model assets if `kokoro setup` has not run yet,
+  `herald.speech.voices` takes `includeVoices: false` on Settings mount to check only whether the
+  `kokoro` executable exists, deferring `kokoro voices --json` until `kokoro` is selected or
+  explicitly reloaded and keeping setup/load errors separate from a missing binary.
+- **`web`.** The Web Speech API, with this device's voices. The fallback, and the choice when neither
+  daemon engine is available.
 
 Platform rules apply to both:
 
@@ -409,9 +420,9 @@ model, and the prompt template — so it is the daemon's file behind `herald.con
 
 ## Long lists do not fit a `SettingsSelect`
 
-The host's `SettingsSelect` popover does not scroll. It is fine for the four speeds and the two
+The host's `SettingsSelect` popover does not scroll. It is fine for the four speeds and the three
 voice sources and useless for a Mac's `say` voices — 185 of them in 51 languages on the daemon this
-was built against — or a browser's voices or every provider's models. Those three use
+was built against — or Kokoro's voices, a browser's voices, or every provider's models. Those use
 `client/option-picker.tsx`: a `SettingsRow` whose control opens a host `Modal` with scrolling turned
 off, so the host `FlatList` inside it is what scrolls, above a host `TextInput` that filters by label,
 detail, or value. Keep `SettingsSelect` for anything under about ten options and reach for the picker

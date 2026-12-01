@@ -85,28 +85,46 @@ export const listAttention = defineRpc({
 // ---------------------------------------------------------------------------
 // Speech rendered on the daemon
 
+export const DAEMON_SPEECH_ENGINES = ["say", "kokoro"] as const;
+export type DaemonSpeechEngine = (typeof DAEMON_SPEECH_ENGINES)[number];
+
 export const SpeechVoiceSchema = z.object({ name: z.string(), lang: z.string() });
 export type SpeechVoice = z.infer<typeof SpeechVoiceSchema>;
 
 /**
- * The daemon Mac's `say` voices, and whether `say` is there at all. The app
- * cannot run a command, but the daemon can, and its voices are better than
- * the browser's; so the daemon renders the sentence to audio and the app plays
+ * The daemon's speech voices (`say` on macOS, or local `kokoro` neural TTS),
+ * and whether that engine is available. The app cannot run a command, but the
+ * daemon can; so the daemon renders the sentence to audio and the app plays
  * the bytes.
  */
 export const listSpeechVoices = defineRpc({
   name: "herald.speech.voices",
-  input: z.object({}),
-  output: z.object({ available: z.boolean(), voices: z.array(SpeechVoiceSchema) }),
+  input: z.object({
+    engine: z.enum(DAEMON_SPEECH_ENGINES).default("say"),
+    /**
+     * False checks only whether the engine executable exists (`voices: []`)
+     * without running it, so visiting Settings on another engine never triggers
+     * `kokoro` model downloads or engine initialization.
+     */
+    includeVoices: z.boolean().default(true),
+  }),
+  output: z.object({
+    available: z.boolean(),
+    voices: z.array(SpeechVoiceSchema),
+    /** Present when the executable exists (`available: true`) but listing voices failed. */
+    error: z.string().optional(),
+  }),
 });
+export type SpeechVoicesResult = z.infer<typeof listSpeechVoices.output>;
 
 export const MAX_SPEECH_CHARS = 2000;
 
 export const renderSpeech = defineRpc({
   name: "herald.speech.render",
   input: z.object({
+    engine: z.enum(DAEMON_SPEECH_ENGINES).default("say"),
     text: z.string().min(1).max(MAX_SPEECH_CHARS),
-    /** A `say` voice name, or empty for the Mac's default. */
+    /** A voice name for the chosen engine, or empty for its default. */
     voice: z.string().default(""),
     /** A multiplier on the voice's natural pace. */
     rate: z.number().min(0.5).max(2).default(1),
@@ -167,7 +185,7 @@ export const DEFAULT_SUMMARY_PROMPT = [
   "",
   "What the agent said: {{output}}",
   "",
-  "Write what should be spoken: one or two sentences, under 35 words, plain text with no markdown, no code, and no file paths unless nothing else identifies the work. Start with the agent's name as given above, so the listener knows which piece of work this is about. For a question, say what is being asked and the choices. For finished work, say what was done and whether anything is left for the user. For a permission, say what the agent wants to do.",
+  "Write what should be spoken: one or two sentences, under 35 words, plain text with no markdown, no code, and no file paths unless nothing else identifies the work. Write for a speech synthesizer: turn camelCase, snake_case, and kebab-case names into plain words, space out initialisms (like P R, A P I, C I, U R L), and spell tricky technical terms or version numbers as they sound. Start with the agent's name as given above, so the listener knows which piece of work this is about. For a question, say what is being asked and the choices. For finished work, say what was done and whether anything is left for the user. For a permission, say what the agent wants to do.",
   "",
   'Reply with exactly one JSON object shaped like {"speech": "..."} — the key must be "speech", no code fences, nothing before or after it.',
 ].join("\n");
