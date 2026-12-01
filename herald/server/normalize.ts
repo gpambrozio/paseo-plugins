@@ -22,29 +22,44 @@ const MIXED_CASE_TERMS: ReadonlyArray<[RegExp, string]> = [
   [/\biOS\b/g, "eye O S"],
 ];
 
+/**
+ * Plural initialisms expanded after splitting `lowerUpper` boundaries and before
+ * splitting uppercase runs (`[A-Z]+[A-Z][a-z]`), which would otherwise tear off
+ * the final letter with the plural `s` (`APIs` → `AP Is`).
+ */
+const PLURAL_ACRONYM_TERMS: ReadonlyArray<[RegExp, string]> = [
+  [/\bPRs\b/g, "P Rs"],
+  [/\bAPIs\b/g, "A P Is"],
+  [/\bCLIs\b/g, "C L Is"],
+  [/\bURLs\b/g, "U R Ls"],
+  [/\bRPCs\b/g, "R P Cs"],
+  [/\bSDKs\b/g, "S D Ks"],
+  [/\bMCPs\b/g, "M C Ps"],
+  [/\bLLMs\b/g, "L L Ms"],
+  [/\bJWTs\b/g, "J W Ts"],
+  [/\bASTs\b/g, "A S Ts"],
+  [/\bUUIDs\b/g, "U U I Ds"],
+  [/\bPIDs\b/g, "P I Ds"],
+  [/\bCPUs\b/g, "C P Us"],
+  [/\bGPUs\b/g, "G P Us"],
+];
+
 /** Case-sensitive whole-word expansions for all-caps tech acronyms. */
 const ACRONYM_TERMS: ReadonlyArray<[RegExp, string]> = [
   [/\bCI\/CD\b/g, "C I C D"],
   [/\bCI\b/g, "C I"],
   [/\bCD\b/g, "C D"],
-  [/\bPRs\b/g, "P Rs"],
   [/\bPR\b/g, "P R"],
-  [/\bAPIs\b/g, "A P Is"],
   [/\bAPI\b/g, "A P I"],
-  [/\bCLIs\b/g, "C L Is"],
   [/\bCLI\b/g, "C L I"],
-  [/\bURLs\b/g, "U R Ls"],
   [/\bURL\b/g, "U R L"],
-  [/\bRPCs\b/g, "R P Cs"],
   [/\bRPC\b/g, "R P C"],
-  [/\bSDKs\b/g, "S D Ks"],
   [/\bSDK\b/g, "S D K"],
   [/\bMCP\b/g, "M C P"],
   [/\bSSH\b/g, "S S H"],
   [/\bTTS\b/g, "T T S"],
   [/\bSTT\b/g, "S T T"],
   [/\bLLM\b/g, "L L M"],
-  [/\bLLMs\b/g, "L L Ms"],
   [/\bJWT\b/g, "J W T"],
   [/\bTLS\b/g, "T L S"],
   [/\bSSL\b/g, "S S L"],
@@ -87,11 +102,22 @@ const FILE_EXTENSIONS: ReadonlyArray<[RegExp, string]> = [
   [/\.wav\b/gi, " dot wave"],
 ];
 
-/** Split `camelCase` / `PascalCase` identifiers into words, preserving acronyms like `FastAPI`. */
-function splitCamelCase(text: string): string {
-  return text
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
+function applyTerms(text: string, terms: ReadonlyArray<[RegExp, string]>): string {
+  let out = text;
+  for (const [pattern, replacement] of terms) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
+/** Split `camelCase` (`fooBar` → `foo Bar`) before plural initialisms are expanded. */
+function splitLowerToUpper(text: string): string {
+  return text.replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+}
+
+/** Split uppercase runs before a word (`HTTPServer` → `HTTP Server`), after plural initialisms are expanded. */
+function splitUpperRunToWord(text: string): string {
+  return text.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
 }
 
 /** Split `snake_case` tokens (with at least one letter on each side) into words. */
@@ -112,17 +138,13 @@ function normalizeVersions(text: string): string {
  */
 export function normalizeForSpeech(text: string): string {
   let out = text.replace(/\[\[|\]\]/g, " ");
-  for (const [pattern, replacement] of FILE_EXTENSIONS) {
-    out = out.replace(pattern, replacement);
-  }
+  out = applyTerms(out, FILE_EXTENSIONS);
   out = normalizeVersions(out);
-  for (const [pattern, replacement] of MIXED_CASE_TERMS) {
-    out = out.replace(pattern, replacement);
-  }
+  out = applyTerms(out, MIXED_CASE_TERMS);
   out = splitSnakeCase(out);
-  out = splitCamelCase(out);
-  for (const [pattern, replacement] of ACRONYM_TERMS) {
-    out = out.replace(pattern, replacement);
-  }
+  out = splitLowerToUpper(out);
+  out = applyTerms(out, PLURAL_ACRONYM_TERMS);
+  out = splitUpperRunToWord(out);
+  out = applyTerms(out, ACRONYM_TERMS);
   return out.replace(/\s+/g, " ").trim();
 }

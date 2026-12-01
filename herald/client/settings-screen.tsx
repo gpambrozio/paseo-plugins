@@ -19,7 +19,7 @@ import {
   SettingsSelect,
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 
 import {
@@ -39,6 +39,14 @@ import {
   type SpeechSettings,
 } from "../shared/settings";
 import { getAnnouncer, mirrorSettings } from "./announcer";
+import {
+  kokoroSourceLabel,
+  kokoroVoiceHint,
+  kokoroVoicePickerDisabled,
+  kokoroVoices,
+  visitSettingsDaemonVoices,
+  type KokoroVoiceState,
+} from "./kokoro-voices";
 import { OptionPicker, type PickerOption } from "./option-picker";
 import { PromptEditor } from "./prompt-editor";
 import { canSpeak, listVoices, onVoicesChanged, speechPlatform, type Voice } from "./web";
@@ -101,29 +109,23 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
   // ---- the daemon's voices (macOS `say` and local `kokoro`) ----------------
   const fetchDaemonVoices = useRpc(listSpeechVoices);
   const [sayVoices, setSayVoices] = useState<{ available: boolean; voices: SpeechVoice[] } | null>(null);
-  const [kokoroVoices, setKokoroVoices] = useState<{ available: boolean; voices: SpeechVoice[] } | null>(null);
+  const [kokoroState, setKokoroState] = useState<KokoroVoiceState>(() => kokoroVoices.getState());
+  useEffect(() => kokoroVoices.subscribe(setKokoroState), []);
+  const selectedEngine = settings.status === "ready" ? settings.values.engine : null;
+  const selectedEngineRef = useRef<SpeechEngine | null>(selectedEngine);
+  selectedEngineRef.current = selectedEngine;
   useEffect(() => {
     let cancelled = false;
-    fetchDaemonVoices({ engine: "say" })
-      .then((result) => {
-        if (!cancelled) setSayVoices(result);
-      })
-      .catch((caught: unknown) => {
-        console.warn("[herald] could not list say voices", caught);
-        if (!cancelled) setSayVoices({ available: false, voices: [] });
-      });
-    fetchDaemonVoices({ engine: "kokoro" })
-      .then((result) => {
-        if (!cancelled) setKokoroVoices(result);
-      })
-      .catch((caught: unknown) => {
-        console.warn("[herald] could not list kokoro voices", caught);
-        if (!cancelled) setKokoroVoices({ available: false, voices: [] });
-      });
+    void visitSettingsDaemonVoices(kokoroVoices, selectedEngineRef.current, fetchDaemonVoices).then((result) => {
+      if (!cancelled) setSayVoices(result.say);
+    });
     return () => {
       cancelled = true;
     };
   }, [fetchDaemonVoices]);
+  useEffect(() => {
+    void kokoroVoices.syncEngine(selectedEngine, fetchDaemonVoices);
+  }, [selectedEngine, kokoroState.available, fetchDaemonVoices]);
   const sayVoiceOptions = useMemo((): PickerOption[] => {
     const options: PickerOption[] = (sayVoices?.voices ?? []).map((voice) => ({
       label: voice.name,
@@ -137,7 +139,7 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
     return [{ label: "The Mac's default voice", value: "" }, ...options];
   }, [sayVoices, settings]);
   const kokoroVoiceOptions = useMemo((): PickerOption[] => {
-    const options: PickerOption[] = (kokoroVoices?.voices ?? []).map((voice) => ({
+    const options: PickerOption[] = kokoroState.voices.map((voice) => ({
       label: voice.name,
       value: voice.name,
       detail: voice.lang,
@@ -147,7 +149,7 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
       options.unshift({ label: current, value: current, detail: "not installed on the daemon" });
     }
     return [{ label: "Kokoro's default voice", value: "" }, ...options];
-  }, [kokoroVoices, settings]);
+  }, [kokoroState.voices, settings]);
 
   const [testing, setTesting] = useState(false);
   const onTest = useCallback(
@@ -293,9 +295,9 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
             title="Voice"
             info={
               <Text style={styles.note}>
-                The daemon Mac can render each sentence with its own voices, which sound far better than a
-                browser's, and this device plays the audio. If the daemon is not a Mac, or a render fails,
-                the browser voice is used instead.
+                The daemon can render each sentence with macOS `say` voices or local `kokoro-cli` (`kokoro`,
+                after running `kokoro setup` on the daemon), and this device plays the audio. If the chosen
+                daemon engine is unavailable or a render fails, the browser voice is used instead.
               </Text>
             }
           >
@@ -308,7 +310,7 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
                   value: "say",
                 },
                 {
-                  label: kokoroVoices?.available === false ? "Local Kokoro (kokoro) — not installed" : "Local Kokoro (kokoro)",
+                  label: kokoroSourceLabel(kokoroState),
                   value: "kokoro",
                 },
                 { label: "This device's browser voice", value: "web" },
@@ -330,18 +332,31 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
                 compact={layout.compact}
               />
             ) : speech?.engine === "kokoro" ? (
-              <OptionPicker
-                label="Kokoro voice"
-                hint="Local neural TTS rendered by `kokoro` on the daemon."
-                title="Kokoro voice"
-                searchPlaceholder="Search voices, languages, or gender"
-                value={speech.kokoroVoice}
-                options={kokoroVoiceOptions}
-                disabled={kokoroVoices === null || !kokoroVoices.available}
-                onSelect={(value) => void saveSpeech({ kokoroVoice: value })}
-                theme={theme}
-                compact={layout.compact}
-              />
+              <>
+                <OptionPicker
+                  label="Kokoro voice"
+                  hint={kokoroVoiceHint(kokoroState)}
+                  title="Kokoro voice"
+                  searchPlaceholder="Search voices, languages, or gender"
+                  value={speech.kokoroVoice}
+                  options={kokoroVoiceOptions}
+                  disabled={kokoroVoicePickerDisabled(kokoroState)}
+                  onSelect={(value) => void saveSpeech({ kokoroVoice: value })}
+                  theme={theme}
+                  compact={layout.compact}
+                />
+                {kokoroState.error === null ? null : <Text style={styles.error}>{kokoroState.error}</Text>}
+                {kokoroState.error === null &&
+                !(kokoroState.available === true && kokoroState.phase === "ready" && kokoroState.voices.length === 0) ? null : (
+                  <SettingsAction
+                    label="Kokoro voices"
+                    hint="Run `kokoro setup` on the daemon before loading voices if the model is not downloaded yet."
+                    actionLabel={kokoroState.phase === "loading" ? "Loading…" : "Reload"}
+                    disabled={kokoroState.phase === "loading"}
+                    onPress={() => void kokoroVoices.requestVoices(fetchDaemonVoices)}
+                  />
+                )}
+              </>
             ) : canSpeak() ? (
               <OptionPicker
                 label="Browser voice"

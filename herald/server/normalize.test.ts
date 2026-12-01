@@ -19,6 +19,21 @@ describe("normalizeForSpeech", () => {
     expect(normalizeForSpeech("FastAPI uses JSON over HTTP.")).toBe(
       "Fast A P I uses jay-son over H T T P.",
     );
+    expect(normalizeForSpeech("FastAPI and HTTPServer handle FastAPIs and HTTPServers.")).toBe(
+      "Fast A P I and H T T P Server handle Fast A P Is and H T T P Servers.",
+    );
+    expect(normalizeForSpeech("parseURLsFromText and openPRs")).toBe(
+      "parse U R Ls From Text and open P Rs",
+    );
+  });
+
+  it("expands plural initialisms without splitting their plural suffix", () => {
+    expect(normalizeForSpeech("Updated the APIs and SDKs used by the LLMs.")).toBe(
+      "Updated the A P Is and S D Ks used by the L L Ms.",
+    );
+    expect(normalizeForSpeech("Merged PRs for CLIs, URLs, RPCs, and UUIDs.")).toBe(
+      "Merged P Rs for C L Is, U R Ls, R P Cs, and U U I Ds.",
+    );
   });
 
   it("normalizes version numbers and file extensions", () => {

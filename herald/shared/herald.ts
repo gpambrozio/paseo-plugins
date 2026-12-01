@@ -101,9 +101,21 @@ export const listSpeechVoices = defineRpc({
   name: "herald.speech.voices",
   input: z.object({
     engine: z.enum(DAEMON_SPEECH_ENGINES).default("say"),
+    /**
+     * False checks only whether the engine executable exists (`voices: []`)
+     * without running it, so visiting Settings on another engine never triggers
+     * `kokoro` model downloads or engine initialization.
+     */
+    includeVoices: z.boolean().default(true),
   }),
-  output: z.object({ available: z.boolean(), voices: z.array(SpeechVoiceSchema) }),
+  output: z.object({
+    available: z.boolean(),
+    voices: z.array(SpeechVoiceSchema),
+    /** Present when the executable exists (`available: true`) but listing voices failed. */
+    error: z.string().optional(),
+  }),
 });
+export type SpeechVoicesResult = z.infer<typeof listSpeechVoices.output>;
 
 export const MAX_SPEECH_CHARS = 2000;
 

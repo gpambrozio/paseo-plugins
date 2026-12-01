@@ -5,7 +5,7 @@ import { sweepHelpers } from "./server/cleanup";
 import { readHeraldConfig, writeHeraldConfig } from "./server/config";
 import { dataPath, migrateLegacyData } from "./server/data-dir";
 import { registerHooks } from "./server/hooks";
-import { kokoroAvailable, listKokoroVoices, renderWithKokoro } from "./server/kokoro";
+import { kokoroAvailable, readKokoroVoices, renderWithKokoro } from "./server/kokoro";
 import { Liveness } from "./server/liveness";
 import { listSayVoices, renderWithSay, sayAvailable } from "./server/say";
 import { AttentionStore } from "./server/store";
@@ -42,13 +42,21 @@ export default function contribute(server: PluginServerContext) {
 
   // The daemon renders speech with `say` (macOS) or `kokoro` (local neural TTS);
   // the app plays the bytes. Unavailable: the client falls back to the browser voice.
-  server.handle(listSpeechVoices, async ({ engine }) => {
+  server.handle(listSpeechVoices, async ({ engine, includeVoices }) => {
     if (engine === "kokoro") {
-      const available = await kokoroAvailable();
-      return { available, voices: available ? await listKokoroVoices() : [] };
+      return readKokoroVoices({ includeVoices });
     }
     const available = await sayAvailable();
-    return { available, voices: available ? await listSayVoices() : [] };
+    if (!available || !includeVoices) return { available, voices: [] };
+    try {
+      return { available: true, voices: await listSayVoices() };
+    } catch (error) {
+      return {
+        available: true,
+        voices: [],
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
   });
   server.handle(renderSpeech, async ({ engine, text, voice, rate }) => {
     if (engine === "kokoro") {
