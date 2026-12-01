@@ -79,6 +79,20 @@ export function clip(text: string, max = 120): string {
   return single.length <= max ? single : `${single.slice(0, max - 1)}…`;
 }
 
+/**
+ * What Paseo 0.18.2 and later name a crewmate's finish note: one tool per event,
+ * whose label is only the crewmate's title, so the row has to supply the verb.
+ * An older daemon sends the note as an `agent_message` call whose text already
+ * says it ("Agent … (Fix login) finished."), which the plain-text case shows as
+ * it is.
+ */
+const NOTIFICATION_VERBS: Partial<Record<string, string>> = {
+  agent_finished: "finished",
+  agent_errored: "errored",
+  agent_needs_permission: "needs permission",
+  agent_closed: "closed",
+};
+
 /** One line for a tool call: what it did, in the fewest words its detail allows. */
 export function toolSummary(item: ToolCallItem): string {
   const detail = item.detail;
@@ -97,8 +111,11 @@ export function toolSummary(item: ToolCallItem): string {
       return `Fetch ${detail.url}`;
     case "sub_agent":
       return `Agent ${clip(detail.description ?? detail.subAgentType ?? "", 80)}`.trim();
-    case "plain_text":
+    case "plain_text": {
+      const verb = NOTIFICATION_VERBS[item.name];
+      if (verb !== undefined && detail.label) return `${clip(detail.label, 80)} ${verb}`;
       return clip(detail.label ?? detail.text ?? item.name, 100);
+    }
     case "plan":
       return "Plan";
     default:

@@ -7,6 +7,19 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-firstmate` and tagged here, so a version is something to install and a line to
 read before you move.
 
+## [0.5.1] — 2026-11-29
+
+### Fixed
+
+- **The chat says what a crewmate did again on Paseo 0.18.2.** Paseo 0.18.2 changed how it tells the
+  first mate a crewmate finished, failed, was closed or needs permission, and the chat showed only the
+  crewmate's name. It now reads "Fix login finished", "Fix login needs permission" and so on. Older
+  Paseo versions look as they did.
+- **The first mate waits for a crewmate that is still busy.** From Paseo 0.18.2, a crewmate that stops
+  while something it started is still running is reported finished early, and again when it is really
+  done. The first mate's instructions now say so, so it does not act on the first report as final. If
+  you have edited your copy of the instructions, the board offers the new wording to compare.
+
 ## [0.5.0] — 2026-11-20
 
 **Requires Paseo 0.16.** This version does not load on Paseo 0.15 or older; stay on 0.4.2 until you

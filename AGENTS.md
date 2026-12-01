@@ -237,10 +237,13 @@ server-side `read()` arrived with the 0.9 SDK, after that split was made; nothin
   was always empty, and 0.16's types drop it): read the turn back with
   `timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true })`, which `PaseoApi` types from
   0.16 — see `herald/server/turn.ts`.
-- **Paseo's `<paseo-system>` notes never reach a timeline.** The daemon drops a user message that is a
-  whole `<paseo-system>` envelope — a finish note, a schedule fire, a chat mention — before recording
-  it, so a timeline fetch and `paseo logs` omit it, though the provider's own
-  session has it. Code that reacts to one has to go by what caused it; see `firstmate/server/crew-seen.ts`.
+- **A note Paseo delivers to an agent reaches its timeline as a tool call, not a user message.** A
+  finish note or a schedule fire: the provider's own session holds the delivered text, but
+  the daemon records a `plain_text` tool call in its place. Up to 0.18.1 the text is a `<paseo-system>`
+  envelope and a finish note is an `agent_message` call; from 0.18.2 the text ends in a
+  `<paseo-message …/>` marker instead, and a finish note is `agent_finished`, `agent_errored`,
+  `agent_needs_permission` or `agent_closed`, labelled with only the sender's title. Neither is a
+  contract, so code that reacts to one goes by what caused it; see `firstmate/server/crew-seen.ts`.
 - **`useWorkspace` and `useAgent` work only inside workspace panels.** Called from a sidebar surface
   they throw "Plugin state hooks must run inside a workspace panel" on mount, and the surface renders
   that error instead of itself. A surface reads workspaces and agents through `usePaseo()` — see
