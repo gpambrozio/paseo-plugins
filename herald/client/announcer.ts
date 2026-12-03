@@ -160,16 +160,18 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
       return;
     }
     const rate = Number(settings.rate);
-    if (settings.engine === "say" && canPlayAudio()) {
+    if ((settings.engine === "say" || settings.engine === "kokoro") && canPlayAudio()) {
+      const engine = settings.engine;
+      const voice = engine === "kokoro" ? settings.kokoroVoice : settings.sayVoice;
       try {
-        const audio = await client.rpc(renderSpeech, { text, voice: settings.sayVoice, rate });
+        const audio = await client.rpc(renderSpeech, { engine, text, voice, rate });
         if (stopped) return;
         await playAudio(`data:${audio.mimeType};base64,${audio.base64}`);
         return;
       } catch (error) {
         if (!warnedSay) {
           warnedSay = true;
-          console.warn("[herald] the daemon's say voice is unavailable, using the browser voice", error);
+          console.warn(`[herald] the daemon's ${engine} voice is unavailable, using the browser voice`, error);
         }
       }
     }

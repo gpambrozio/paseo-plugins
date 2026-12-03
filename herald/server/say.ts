@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { SpeechVoice } from "../shared/herald";
+import { normalizeForSpeech } from "./normalize";
 
 export const SAY_PATH = "/usr/bin/say";
 
@@ -63,9 +64,9 @@ export function sayArguments(options: RenderOptions, outFile: string): string[] 
   return args;
 }
 
-/** Text as `say` should read it: no embedded-command brackets, one line. */
+/** Text as a TTS engine should read it: normalized for speech, no embedded-command brackets, one line. */
 export function speakable(text: string): string {
-  return text.replace(/\[\[|\]\]/g, " ").replace(/\s+/g, " ").trim();
+  return normalizeForSpeech(text);
 }
 
 interface RunResult {

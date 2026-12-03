@@ -7,7 +7,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-herald` and tagged here, so a version is something to install and a line to
 read before you move.
 
-## [0.7.1] — 2026-11-26
+## [0.8.1] — 2026-12-02
 
 ### Fixed
 
@@ -15,6 +15,28 @@ read before you move.
   agents in the background, out of your tabs and lists. Herald announced them anyway when they
   finished or asked something, listed them in its panel and wrote each a summary. It now leaves them
   alone, as Paseo does.
+
+## [0.8.0] — 2026-11-30
+
+### Added
+
+- **Optional local neural TTS via Kokoro (`kokoro-cli`).** Under Settings › Plugins › Herald › Speech,
+  you can now pick `Local Kokoro (kokoro)` alongside macOS `say` and the browser voice. Install
+  [`kokoro-cli`](https://pypi.org/project/kokoro-cli/) (`uv tool install kokoro-cli` or
+  `pipx install kokoro-cli`) and run `kokoro setup` once on the daemon to download the ~121 MB voice
+  model; Herald checks binary availability on Settings open without invoking `kokoro`, defers voice
+  listing until `kokoro` is selected, passes `--speed` explicitly, and searches voices by name,
+  locale, or gender.
+- **Daemon-side spoken-text normalization for `say` and `kokoro`.** Splits `camelCase` and
+  `snake_case` identifiers, expands common developer acronyms and plural initialisms (`PRs`, `APIs`,
+  `SDKs`, `LLMs`, `URLs`, etc.), and spells out version numbers and common file extensions before
+  rendering audio.
+
+### Changed
+
+- **The default summary prompt now asks for speech-friendly phrasing.** Because Herald stores an
+  unmodified default as blank, existing users who never saved their own custom prompt pick up this
+  updated default automatically — across all voice sources, including browser voices.
 
 ## [0.7.0] — 2026-11-20
 
