@@ -16,15 +16,37 @@
  * over a list element goes through `.map`, never a `for…of` body.
  */
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
+import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
 import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  View,
+  type NativeSyntheticEvent,
+  type TextInput as NativeTextInput,
+  type TextInputKeyPressEventData,
+} from "react-native";
 
 import { getAnnouncer, isMutedHere, setMutedHere, speechText } from "./announcer";
-import { lookOf, relativeTime, rowSubtitle, rowTitle, toneColor, withAlpha, type Row } from "./rows";
+import {
+  buildFindIndex,
+  cardTexts,
+  clampMatchIndex,
+  findFieldKey,
+  formatMatchStatus,
+  segmentText,
+  stepMatchIndex,
+  type FindField,
+  type FindIndex,
+  type FindMatch,
+} from "./find";
+import { lookOf, relativeTime, toneColor, withAlpha, type Row } from "./rows";
 import { focusedAgentId } from "./screen";
 import { useWaiting, useWaitingNudges } from "./waiting";
-import { canPlaySpeech, speechPlatform } from "./web";
+import { canPlaySpeech, focusAndSelectInput, speechPlatform, subscribeFindShortcuts } from "./web";
 
 /**
  * Opening the settings screen is a `PluginClientContext` capability:
@@ -86,7 +108,76 @@ function useStyles({ theme, layout }: PluginScreenProps) {
         borderWidth: 1,
         borderColor: separator,
       },
+      toolButtonActive: {
+        borderColor: colors.accent,
+        backgroundColor: withAlpha(colors.accent, "1a"),
+      },
       toolButtonText: { color: colors.foreground, fontSize: 13 },
+      findBar: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 6,
+        paddingHorizontal: pad,
+        paddingVertical: 8,
+        backgroundColor: colors.surface1,
+        borderBottomWidth: 1,
+        borderBottomColor: separator,
+      },
+      findField: {
+        flex: 1,
+        minWidth: 0,
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 8,
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: separator,
+        backgroundColor: colors.surface0,
+      },
+      findFieldFocused: {
+        borderColor: colors.accent,
+      },
+      findInput: {
+        flex: 1,
+        minWidth: 0,
+        color: colors.foreground,
+        fontSize: 13,
+        paddingHorizontal: 0,
+        paddingVertical: 2,
+        outlineWidth: 0,
+        outlineColor: "transparent",
+      },
+      findStatus: {
+        flexShrink: 0,
+        color: colors.foregroundMuted,
+        fontSize: 12,
+      },
+      findStatusEmpty: {
+        color: colors.statusDanger,
+      },
+      findButton: {
+        alignItems: "center" as const,
+        justifyContent: "center" as const,
+        paddingHorizontal: 8,
+        paddingVertical: 6,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: separator,
+      },
+      findButtonDisabled: {
+        opacity: 0.4,
+      },
+      match: {
+        backgroundColor: withAlpha(colors.statusWarning, "38"),
+        borderRadius: 2,
+      },
+      matchActive: {
+        backgroundColor: colors.statusWarning,
+        color: colors.surface0,
+        borderRadius: 2,
+      },
       hint: {
         color: colors.foregroundMuted,
         fontSize: 12,
@@ -134,6 +225,7 @@ function useStyles({ theme, layout }: PluginScreenProps) {
       pendingText: { color: colors.foregroundMuted, fontSize: 13 },
       cardPressed: { backgroundColor: colors.surface2 },
       cardFocused: { borderColor: colors.accent },
+      cardMatched: { borderColor: colors.statusWarning },
       speaker: { padding: 4 },
     };
   }, [theme, layout.compact]);
@@ -146,15 +238,36 @@ type Styles = ReturnType<typeof useStyles>;
 
 interface RowCardProps {
   row: Row;
-  title: string;
+  workspaceNames: Record<string, string>;
   /** The agent the screen was opened on, from the sidebar popover. */
   focused: boolean;
+  /** Whether the active find match sits inside this card. */
+  activeMatched: boolean;
+  findIndex: FindIndex | null;
+  activeMatchIndex: number | null;
   props: PluginScreenProps;
   styles: Styles;
   onOpen: ((agentId: string) => void) | null;
   onSpeak: (row: Row) => void;
-  /** Where the card sits in the list, so the screen can scroll a focused one into view. */
+  /** Where the card sits in the list, so the screen can scroll a focused or matched one into view. */
   onPlaced: (agentId: string, y: number) => void;
+}
+
+function renderHighlighted(
+  text: string,
+  matches: readonly FindMatch[] | undefined,
+  activeMatchIndex: number | null,
+  styles: Styles,
+) {
+  if (matches === undefined || matches.length === 0) return text;
+  return segmentText(text, matches).map((segment, index) => {
+    if (segment.matchIndex === null) return segment.text;
+    return (
+      <Text key={index} style={segment.matchIndex === activeMatchIndex ? styles.matchActive : styles.match}>
+        {segment.text}
+      </Text>
+    );
+  });
 }
 
 /**
@@ -162,15 +275,31 @@ interface RowCardProps {
  * the sentence again — beside the title, not at the card's edge, so it is seen. Nested pressables: the speaker takes the touch
  * and the card does not also open.
  */
-function RowCard({ row, title, focused, props, styles, onOpen, onSpeak, onPlaced }: RowCardProps) {
+function RowCard({
+  row,
+  workspaceNames,
+  focused,
+  activeMatched,
+  findIndex,
+  activeMatchIndex,
+  props,
+  styles,
+  onOpen,
+  onSpeak,
+  onPlaced,
+}: RowCardProps) {
   const look = lookOf(row.reason);
   const color = toneColor(props.theme, look.tone);
   const muted = props.theme.colors.foregroundMuted;
   const entry = row.entry;
-  const subtitle = rowSubtitle(row);
+  const texts = cardTexts(row, workspaceNames);
   const spoken = entry === null ? null : speechText(entry);
   // Hidden outright where nothing can play it, rather than offered and failing.
   const canSpeakRow = canPlaySpeech() && (entry === null || spoken !== null);
+
+  const matchesFor = (field: FindField) => findIndex?.byField.get(findFieldKey(row.agentId, field));
+  const detailMatches = matchesFor("detail");
+  const detailHasMatch = detailMatches !== undefined && detailMatches.length > 0;
 
   let summaryNode: ReactElement | null;
   if (entry === null) {
@@ -179,47 +308,64 @@ function RowCard({ row, title, focused, props, styles, onOpen, onSpeak, onPlaced
     summaryNode = (
       <View style={styles.pending}>
         <ActivityIndicator size="small" color={muted} />
-        <Text style={styles.pendingText}>Writing the summary…</Text>
+        <Text style={styles.pendingText}>
+          {renderHighlighted(texts.summary ?? "", matchesFor("summary"), activeMatchIndex, styles)}
+        </Text>
       </View>
     );
   } else if (entry.summary.status === "ready") {
-    summaryNode = <Text style={styles.summary}>{entry.summary.text}</Text>;
+    summaryNode = (
+      <Text style={styles.summary}>
+        {renderHighlighted(texts.summary ?? "", matchesFor("summary"), activeMatchIndex, styles)}
+      </Text>
+    );
   } else if (entry.summary.status === "failed") {
     summaryNode = (
       <View style={{ gap: 2 }}>
-        <Text style={styles.summaryMuted}>{entry.summary.fallback}</Text>
-        <Text style={styles.cardMeta}>Summary failed: {entry.summary.error}</Text>
+        <Text style={styles.summaryMuted}>
+          {renderHighlighted(texts.summary ?? "", matchesFor("summary"), activeMatchIndex, styles)}
+        </Text>
+        <Text style={styles.cardMeta}>
+          {renderHighlighted(texts.summaryError ?? "", matchesFor("summaryError"), activeMatchIndex, styles)}
+        </Text>
       </View>
     );
   } else {
-    summaryNode = <Text style={styles.cardMeta}>Not announced: this kind of event is switched off in settings.</Text>;
+    summaryNode = (
+      <Text style={styles.cardMeta}>
+        {renderHighlighted(texts.summary ?? "", matchesFor("summary"), activeMatchIndex, styles)}
+      </Text>
+    );
   }
 
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`Open ${title}`}
+      accessibilityLabel={`Open ${texts.title}`}
       disabled={onOpen === null}
       onPress={onOpen === null ? undefined : () => onOpen(row.agentId)}
       onLayout={(event) => onPlaced(row.agentId, event.nativeEvent.layout.y)}
       style={({ pressed }) => [
         styles.card,
         focused ? styles.cardFocused : null,
+        activeMatched ? styles.cardMatched : null,
         pressed ? styles.cardPressed : null,
       ]}
     >
       <View style={styles.cardTop}>
         <View style={[styles.reasonPill, { backgroundColor: withAlpha(color, "22") }]}>
           <Icon name={look.icon} size={13} color={color} />
-          <Text style={[styles.reasonText, { color }]}>{look.label}</Text>
+          <Text style={[styles.reasonText, { color }]}>
+            {renderHighlighted(texts.reason, matchesFor("reason"), activeMatchIndex, styles)}
+          </Text>
         </View>
         <Text style={styles.cardTitle} numberOfLines={1}>
-          {title}
+          {renderHighlighted(texts.title, matchesFor("title"), activeMatchIndex, styles)}
         </Text>
         {canSpeakRow ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`Speak the summary for ${title}`}
+            accessibilityLabel={`Speak the summary for ${texts.title}`}
             hitSlop={8}
             onPress={() => onSpeak(row)}
             style={styles.speaker}
@@ -230,22 +376,28 @@ function RowCard({ row, title, focused, props, styles, onOpen, onSpeak, onPlaced
         <View style={styles.spacer} />
         <Text style={styles.cardMeta}>{relativeTime(row.at)}</Text>
       </View>
-      {subtitle === null ? null : (
+      {texts.subtitle === null ? null : (
         <Text style={styles.cardMeta} numberOfLines={1}>
-          {subtitle}
+          {renderHighlighted(texts.subtitle, matchesFor("subtitle"), activeMatchIndex, styles)}
         </Text>
       )}
       {entry === null ? (
         <View style={{ gap: 2 }}>
-          <Text style={styles.headline}>{look.label === "Needs you" ? "Waiting for you." : `${look.label}.`}</Text>
-          <Text style={styles.detail}>No summary: this happened before Herald was watching this agent.</Text>
+          <Text style={styles.headline}>
+            {renderHighlighted(texts.headline, matchesFor("headline"), activeMatchIndex, styles)}
+          </Text>
+          <Text style={styles.detail}>
+            {renderHighlighted(texts.detail ?? "", detailMatches, activeMatchIndex, styles)}
+          </Text>
         </View>
       ) : (
         <View style={{ gap: 2 }}>
-          <Text style={styles.headline}>{entry.headline}</Text>
-          {entry.detail === null ? null : (
-            <Text style={styles.detail} numberOfLines={4}>
-              {entry.detail}
+          <Text style={styles.headline}>
+            {renderHighlighted(texts.headline, matchesFor("headline"), activeMatchIndex, styles)}
+          </Text>
+          {texts.detail === null ? null : (
+            <Text style={styles.detail} {...(detailHasMatch ? {} : { numberOfLines: 4 })}>
+              {renderHighlighted(texts.detail, detailMatches, activeMatchIndex, styles)}
             </Text>
           )}
         </View>
@@ -270,6 +422,122 @@ export function HeraldScreen(props: PluginScreenProps) {
   const [muted, setMuted] = useState(isMutedHere());
   const [testing, setTesting] = useState(false);
 
+  // In-window text find (Cmd+F / Ctrl+F or the header search button).
+  const [findOpen, setFindOpen] = useState(false);
+  const [findFocused, setFindFocused] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [rawMatchIndex, setRawMatchIndex] = useState(0);
+  const [findNavTick, setFindNavTick] = useState(0);
+  const screenRef = useRef<View>(null);
+  const findInputRef = useRef<NativeTextInput>(null);
+  const pendingMatchScrollAgent = useRef<string | null>(null);
+
+  const findIndex = useMemo(
+    () => (findOpen && rows !== null ? buildFindIndex(rows, workspaceNames, findQuery) : null),
+    [findOpen, findQuery, rows, workspaceNames],
+  );
+  const matchTotal = findIndex?.matches.length ?? 0;
+  const activeMatchIndex = findOpen && matchTotal > 0 ? clampMatchIndex(rawMatchIndex, matchTotal) : null;
+  const activeMatch =
+    findIndex !== null && activeMatchIndex !== null ? (findIndex.matches[activeMatchIndex] ?? null) : null;
+  const canNavigateMatches = matchTotal > 0;
+  const findStatus = findOpen ? formatMatchStatus(findQuery, activeMatchIndex ?? 0, matchTotal) : "";
+
+  const openFind = useCallback(
+    function openFind() {
+      if (findOpen) {
+        focusAndSelectInput(findInputRef.current);
+        return;
+      }
+      setFindOpen(true);
+      setFindNavTick((tick) => tick + 1);
+    },
+    [findOpen],
+  );
+
+  const closeFind = useCallback(function closeFind() {
+    setFindOpen(false);
+    setFindFocused(false);
+    pendingMatchScrollAgent.current = null;
+  }, []);
+
+  const toggleFind = useCallback(
+    function toggleFind() {
+      if (findOpen) closeFind();
+      else openFind();
+    },
+    [closeFind, findOpen, openFind],
+  );
+
+  const onFindQueryChange = useCallback(function onFindQueryChange(next: string) {
+    setFindQuery(next);
+    setRawMatchIndex(0);
+    setFindNavTick((tick) => tick + 1);
+  }, []);
+
+  const nextMatch = useCallback(
+    function nextMatch() {
+      if (matchTotal <= 0) return;
+      setRawMatchIndex((current) => stepMatchIndex(current, matchTotal, 1));
+      setFindNavTick((tick) => tick + 1);
+    },
+    [matchTotal],
+  );
+
+  const previousMatch = useCallback(
+    function previousMatch() {
+      if (matchTotal <= 0) return;
+      setRawMatchIndex((current) => stepMatchIndex(current, matchTotal, -1));
+      setFindNavTick((tick) => tick + 1);
+    },
+    [matchTotal],
+  );
+
+  const onFindKeyPress = useCallback(
+    function onFindKeyPress(event: NativeSyntheticEvent<TextInputKeyPressEventData>) {
+      const native = event.nativeEvent as TextInputKeyPressEventData & {
+        shiftKey?: boolean;
+        isComposing?: boolean;
+        keyCode?: number;
+      };
+      if (native.isComposing === true || native.keyCode === 229) return;
+      if (native.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (native.shiftKey === true) previousMatch();
+        else nextMatch();
+      } else if (native.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeFind();
+      }
+    },
+    [closeFind, nextMatch, previousMatch],
+  );
+
+  useEffect(() => {
+    if (!findOpen) return;
+    const timer = setTimeout(() => focusAndSelectInput(findInputRef.current), 0);
+    return () => clearTimeout(timer);
+  }, [findOpen]);
+
+  const findShortcutsRef = useRef({ findOpen, openFind, closeFind, nextMatch, previousMatch });
+  findShortcutsRef.current = { findOpen, openFind, closeFind, nextMatch, previousMatch };
+  useEffect(
+    () =>
+      subscribeFindShortcuts({
+        isOpen: () => findShortcutsRef.current.findOpen,
+        getRoot: () => screenRef.current,
+        onAction: (action) => {
+          if (action === "open") findShortcutsRef.current.openFind();
+          else if (action === "close") findShortcutsRef.current.closeFind();
+          else if (action === "next") findShortcutsRef.current.nextMatch();
+          else findShortcutsRef.current.previousMatch();
+        },
+      }),
+    [],
+  );
+
   // The agent the popover asked for: scrolled to once per request, when its
   // card has been laid out, and outlined for as long as the param stands.
   const focusId = focusedAgentId(props.params);
@@ -290,10 +558,27 @@ export function HeraldScreen(props: PluginScreenProps) {
     if (focusId === null) scrolledTo.current = null;
     scrollToFocus();
   }, [focusId, scrollToFocus]);
+  useEffect(() => {
+    if (!findOpen || activeMatch === null) {
+      pendingMatchScrollAgent.current = null;
+      return;
+    }
+    const y = placed.current.get(activeMatch.agentId);
+    if (y === undefined) {
+      pendingMatchScrollAgent.current = activeMatch.agentId;
+      return;
+    }
+    pendingMatchScrollAgent.current = null;
+    scrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
+  }, [findOpen, activeMatch?.agentId, findNavTick]);
   const onPlaced = useCallback(
     function onPlaced(agentId: string, y: number) {
       placed.current.set(agentId, y);
       if (agentId === focusId) scrollToFocus();
+      if (pendingMatchScrollAgent.current === agentId) {
+        pendingMatchScrollAgent.current = null;
+        scrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
+      }
     },
     [focusId, scrollToFocus],
   );
@@ -357,10 +642,11 @@ export function HeraldScreen(props: PluginScreenProps) {
   }
 
   const foreground = props.theme.colors.foreground;
+  const mutedColor = props.theme.colors.foregroundMuted;
   const count = rows?.length ?? 0;
 
   return (
-    <View style={styles.screen}>
+    <View ref={screenRef} style={styles.screen}>
       <View style={styles.header}>
         <Icon name="Megaphone" size={18} color={foreground} />
         <Text style={styles.title}>Herald</Text>
@@ -393,6 +679,15 @@ export function HeraldScreen(props: PluginScreenProps) {
         ) : null}
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel="Find in Herald"
+          accessibilityState={{ selected: findOpen }}
+          onPress={toggleFind}
+          style={[styles.toolButton, findOpen ? styles.toolButtonActive : null]}
+        >
+          <Icon name="Search" size={14} color={findOpen ? props.theme.colors.accent : foreground} />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
           accessibilityLabel="Refresh"
           onPress={() => void waiting.refetch()}
           style={styles.toolButton}
@@ -410,6 +705,68 @@ export function HeraldScreen(props: PluginScreenProps) {
           </Pressable>
         )}
       </View>
+      {findOpen ? (
+        <View style={styles.findBar} accessibilityLabel="Find">
+          <View style={[styles.findField, findFocused ? styles.findFieldFocused : null]}>
+            <Icon name="Search" size={14} color={mutedColor} />
+            <TextInput
+              ref={findInputRef}
+              value={findQuery}
+              onChangeText={onFindQueryChange}
+              onKeyPress={onFindKeyPress}
+              onFocus={() => setFindFocused(true)}
+              onBlur={() => setFindFocused(false)}
+              {...(Platform.OS === "web" ? {} : { onSubmitEditing: nextMatch })}
+              placeholder="Find in Herald…"
+              placeholderTextColor={mutedColor}
+              accessibilityLabel="Find in Herald"
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoFocus
+              selectTextOnFocus
+              returnKeyType="search"
+              style={styles.findInput}
+            />
+            {findStatus !== "" ? (
+              <Text
+                style={[
+                  styles.findStatus,
+                  findQuery.trim() !== "" && matchTotal === 0 ? styles.findStatusEmpty : null,
+                ]}
+                accessibilityLiveRegion="polite"
+              >
+                {findStatus}
+              </Text>
+            ) : null}
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Previous match"
+            disabled={!canNavigateMatches}
+            onPress={previousMatch}
+            style={[styles.findButton, !canNavigateMatches ? styles.findButtonDisabled : null]}
+          >
+            <Icon name="ArrowUp" size={14} color={foreground} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Next match"
+            disabled={!canNavigateMatches}
+            onPress={nextMatch}
+            style={[styles.findButton, !canNavigateMatches ? styles.findButtonDisabled : null]}
+          >
+            <Icon name="ArrowDown" size={14} color={foreground} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close Find"
+            onPress={closeFind}
+            style={styles.findButton}
+          >
+            <Icon name="X" size={14} color={foreground} />
+          </Pressable>
+        </View>
+      ) : null}
       {hint === null ? null : <Text style={styles.hint}>{hint}</Text>}
       {focusGone ? <Text style={styles.hint}>That agent is no longer waiting for you.</Text> : null}
       {error === null ? null : (
@@ -435,8 +792,11 @@ export function HeraldScreen(props: PluginScreenProps) {
             <RowCard
               key={row.agentId}
               row={row}
-              title={rowTitle(row, workspaceNames)}
+              workspaceNames={workspaceNames}
               focused={row.agentId === focusId}
+              activeMatched={activeMatch?.agentId === row.agentId}
+              findIndex={findIndex}
+              activeMatchIndex={activeMatchIndex}
               props={props}
               styles={styles}
               onOpen={onOpen}

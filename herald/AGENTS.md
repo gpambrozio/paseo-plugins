@@ -34,7 +34,8 @@ compile time. This file covers only what is specific to `herald`.
 | `server/normalize.ts`        | Spoken-text normalization for `say` and `kokoro`: acronyms, plural initialisms, camelCase, versions. |
 | `client/announcer.ts`        | The poll-and-speak loop that runs while the app is open, panel or no panel.            |
 | `client/kokoro-voices.ts`    | Deferred Kokoro voice loading and error state for Settings so visiting on another engine never invokes `kokoro`. |
-| `client/herald.tsx`          | The screen: the waiting list as cards, focused on the `agent` param when given.         |
+| `client/herald.tsx`          | The screen: the waiting list as cards, in-window find bar, focused on the `agent` param when given. |
+| `client/find.ts`             | Pure: card text extraction, case-insensitive match indexing, highlight segmentation, find shortcuts. |
 | `client/sidebar.tsx`         | The sidebar row with its waiting count, and the popover the count opens.                |
 | `client/waiting.ts`          | The one query the screen, the row and the popover all read, and its agent-stream nudge. |
 | `client/rows.ts`             | Pure: Paseo's attention list joined with Herald's entries, and how a row is named.      |
@@ -43,7 +44,7 @@ compile time. This file covers only what is specific to `herald`.
 | `client/settings-screen.tsx` | Settings › Plugins › Herald: speech (host document) and summaries (daemon RPCs).       |
 | `client/option-picker.tsx`   | A settings row opening a searchable, scrolling list, for choices too long for a select. |
 | `client/prompt-editor.tsx`   | A settings row opening the summary prompt in a modal, with its placeholder legend.      |
-| `client/web.ts`              | Every browser global: audio playback, the Web Speech API, the desktop-shell check.      |
+| `client/web.ts`              | Every browser global: audio playback, Web Speech API, find keyboard shortcuts, desktop-shell check. |
 | `*/*.test.ts`                | The tests. `npm test`.                                                                 |
 
 ## The hooks have 30 seconds and the summary does not fit

@@ -13,6 +13,8 @@
  */
 import { Platform, Vibration } from "react-native";
 
+import { classifyFindShortcut, type FindShortcutAction } from "./find";
+
 interface WebVoice {
   readonly name: string;
   readonly lang: string;
@@ -45,10 +47,52 @@ interface WebAudioElement {
   onerror: ((event: unknown) => void) | null;
 }
 
+interface WebElement {
+  readonly isConnected?: boolean;
+  getClientRects?(): { readonly length: number };
+  closest?(selector: string): unknown;
+}
+
+interface WebKeyboardEvent {
+  readonly key?: unknown;
+  readonly metaKey?: unknown;
+  readonly ctrlKey?: unknown;
+  readonly shiftKey?: unknown;
+  readonly altKey?: unknown;
+  readonly defaultPrevented?: unknown;
+  readonly isComposing?: unknown;
+  readonly keyCode?: unknown;
+  readonly target?: unknown;
+  preventDefault?(): void;
+  stopPropagation?(): void;
+}
+
+interface WebDocument {
+  addEventListener?(
+    type: "keydown",
+    listener: (event: WebKeyboardEvent) => void,
+    capture?: boolean,
+  ): void;
+  removeEventListener?(
+    type: "keydown",
+    listener: (event: WebKeyboardEvent) => void,
+    capture?: boolean,
+  ): void;
+  querySelector?(selector: string): unknown;
+}
+
+interface WebNavigator {
+  readonly platform?: string;
+  readonly userAgent?: string;
+  readonly userAgentData?: { readonly platform?: string };
+}
+
 interface WebGlobals {
   speechSynthesis?: WebSynth;
   SpeechSynthesisUtterance?: new (text: string) => WebUtterance;
   Audio?: new (src?: string) => WebAudioElement;
+  document?: WebDocument;
+  navigator?: WebNavigator;
   /** The desktop preload's bridge; present in the Electron renderer and nowhere else. */
   paseoDesktop?: unknown;
 }
@@ -252,4 +296,106 @@ export function canPlaySpeech(): boolean {
 /** The most a phone can do from plugin code. A no-op on web. */
 export function vibrate(): void {
   if (Platform.OS !== "web") Vibration.vibrate();
+}
+
+export interface FindShortcutSubscription {
+  isOpen(): boolean;
+  /** Root element of the Herald screen; when hidden under another pushed screen, shortcuts pass through. */
+  getRoot?: () => unknown;
+  onAction(action: FindShortcutAction): void;
+}
+
+function isMacNavigator(nav: WebNavigator | undefined): boolean {
+  const platform = nav?.userAgentData?.platform ?? nav?.platform ?? nav?.userAgent ?? "";
+  return /mac/i.test(platform);
+}
+
+function isVisibleRoot(node: unknown): boolean {
+  if (node === null || node === undefined || typeof node !== "object") return true;
+  const element = node as WebElement;
+  if (element.isConnected === false) return false;
+  if (typeof element.getClientRects === "function" && element.getClientRects().length === 0) {
+    return false;
+  }
+  if (typeof element.closest === "function" && element.closest('[aria-hidden="true"]') !== null) {
+    return false;
+  }
+  return true;
+}
+
+function hasBlockingOverlay(doc: WebDocument, target: unknown): boolean {
+  if (target !== null && target !== undefined && typeof target === "object") {
+    const el = target as WebElement;
+    if (typeof el.closest === "function" && el.closest("#overlay-root") !== null) {
+      return true;
+    }
+  }
+  if (typeof doc.querySelector !== "function") return false;
+  if (doc.querySelector('#overlay-root [aria-modal="true"], #overlay-root [role="dialog"]') !== null) {
+    return true;
+  }
+  try {
+    if (doc.querySelector(":popover-open") !== null) return true;
+  } catch {
+    // Older engines without `:popover-open` selector support.
+  }
+  return false;
+}
+
+/**
+ * Listens for Cmd+F / Ctrl+F (and Escape / Cmd+G / F3 while find is open) at
+ * the document capture phase on web and Electron. Capture phase matches
+ * Paseo's own `ChatFind` so React Native Web inputs cannot swallow the shortcut.
+ * Native gets a no-op.
+ */
+export function subscribeFindShortcuts(options: FindShortcutSubscription): () => void {
+  const globals = web();
+  const doc = globals?.document;
+  if (
+    globals === null ||
+    doc === undefined ||
+    typeof doc.addEventListener !== "function" ||
+    typeof doc.removeEventListener !== "function"
+  ) {
+    return () => {};
+  }
+
+  const isMac = isMacNavigator(globals.navigator);
+  const onKeyDown = (event: WebKeyboardEvent) => {
+    if (typeof event.key !== "string") return;
+    if (options.getRoot !== undefined && !isVisibleRoot(options.getRoot())) return;
+    if (hasBlockingOverlay(doc, event.target)) return;
+
+    const action = classifyFindShortcut(
+      {
+        key: event.key,
+        metaKey: event.metaKey === true,
+        ctrlKey: event.ctrlKey === true,
+        shiftKey: event.shiftKey === true,
+        altKey: event.altKey === true,
+        defaultPrevented: event.defaultPrevented === true,
+        isComposing: event.isComposing === true,
+        ...(typeof event.keyCode === "number" ? { keyCode: event.keyCode } : {}),
+      },
+      isMac,
+      options.isOpen(),
+    );
+    if (action === null) return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    options.onAction(action);
+  };
+
+  doc.addEventListener("keydown", onKeyDown, true);
+  return () => doc.removeEventListener?.("keydown", onKeyDown, true);
+}
+
+/** Focuses a TextInput handle, and selects its current text on web so typing replaces it. */
+export function focusAndSelectInput(handle: unknown): void {
+  if (handle === null || handle === undefined || typeof handle !== "object") return;
+  const input = handle as { focus?: () => void; select?: () => void };
+  input.focus?.();
+  if (Platform.OS === "web") {
+    input.select?.();
+  }
 }
