@@ -7,14 +7,15 @@
  * from running to idle (`attentionReason: "finished"`), and under "Done" once
  * nothing is left to see. The app clears the flag when you look at the agent.
  * A crewmate is looked at by the first mate, not the captain: Paseo sends the
- * first mate a `<paseo-system>` note when the crewmate finishes, so a crewmate
+ * first mate a note when the crewmate finishes, so a crewmate
  * whose finish is older than the start of a first-mate turn that completed has
  * been read, and its flag is cleared the way opening it in the app would.
  *
- * The note itself cannot be the signal: the daemon keeps every
- * `<paseo-system>` message out of the timeline (`isSystemInjectedEnvelope` in
- * Paseo's agent manager), so no hook or timeline read ever sees one. The time
- * the crewmate finished (`attentionTimestamp`) is the one trace the note leaves.
+ * The note itself is not the signal: older daemons kept it out of the
+ * timeline altogether, and newer ones record it as a tool call whose name and
+ * shape are Paseo's internal format, changed again in 0.18.2. The time the
+ * crewmate finished (`attentionTimestamp`) is the trace the note leaves on
+ * every version.
  *
  * Only a crewmate (`firstmate.role=crew`) the first mate created — so the note
  * went to it — whose flag still says "finished" and that has no pending

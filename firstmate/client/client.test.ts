@@ -80,6 +80,29 @@ describe("transcriptRows", () => {
     ]);
   });
 
+  it("says what a crewmate's finish note reports, from an old daemon and a new one", () => {
+    function note(name: string, detail: Record<string, unknown>, seq: number) {
+      return entry({ type: "tool_call", callId: `paseo-agent-message:${seq}`, name, detail: { type: "plain_text", icon: "bot", ...detail }, status: "completed", error: null }, seq);
+    }
+    const body = "Agent a1 (Fix login) finished.\n<agent-response>\ndone: PR x\n</agent-response>";
+    const rows = transcriptRows([
+      // Paseo 0.18.1 and older: one agent_message call whose text says what happened.
+      note("agent_message", { text: body }, 1),
+      // Paseo 0.18.2 and newer: a tool per event, labelled with the crewmate's title.
+      note("agent_finished", { label: "Fix login", text: body }, 2),
+      note("agent_errored", { label: "Fix login", text: "Agent a1 (Fix login) errored." }, 3),
+      note("agent_needs_permission", { label: "Fix login", text: "Agent a1 (Fix login) needs permission." }, 4),
+      note("agent_closed", { label: "Fix login", text: "Agent a1 (Fix login) was closed." }, 5),
+    ]);
+    expect(rows.map((row) => [row.kind, row.text])).toEqual([
+      ["tool", "Agent a1 (Fix login) finished. <agent-response> done: PR x </agent-response>"],
+      ["tool", "Fix login finished"],
+      ["tool", "Fix login errored"],
+      ["tool", "Fix login needs permission"],
+      ["tool", "Fix login closed"],
+    ]);
+  });
+
   it("shows a compaction as one line once it has finished", () => {
     const rows = transcriptRows([
       entry({ type: "user_message", text: "/compact" }, 1),
