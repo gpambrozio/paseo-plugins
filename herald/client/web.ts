@@ -399,3 +399,60 @@ export function focusAndSelectInput(handle: unknown): void {
     input.select?.();
   }
 }
+
+export interface MeasuredRect {
+  y: number;
+  height: number;
+}
+
+interface WebMeasureElement {
+  readonly isConnected?: boolean;
+  readonly scrollTop?: unknown;
+  getBoundingClientRect?(): { readonly top: number; readonly height: number };
+}
+
+/**
+ * Measures the active highlighted match `<Text>` inside a `ScrollView` on the
+ * web renderer, returning its top and height in the ScrollView's content
+ * coordinates. Native gets `null` and uses `onLayout` / `onTextLayout` instead.
+ */
+export function measureMatchInScrollView(
+  scrollHandle: unknown,
+  matchHandle: unknown,
+): MeasuredRect | null {
+  if (Platform.OS !== "web") return null;
+  if (
+    scrollHandle === null ||
+    scrollHandle === undefined ||
+    typeof scrollHandle !== "object" ||
+    matchHandle === null ||
+    matchHandle === undefined ||
+    typeof matchHandle !== "object"
+  ) {
+    return null;
+  }
+  const scrollObj = scrollHandle as { getScrollableNode?: () => unknown };
+  const rawScrollNode =
+    typeof scrollObj.getScrollableNode === "function" ? scrollObj.getScrollableNode() : scrollHandle;
+  if (rawScrollNode === null || rawScrollNode === undefined || typeof rawScrollNode !== "object") {
+    return null;
+  }
+  const scrollNode = rawScrollNode as WebMeasureElement;
+  const matchNode = matchHandle as WebMeasureElement;
+  if (scrollNode.isConnected === false || matchNode.isConnected === false) return null;
+  if (
+    typeof scrollNode.getBoundingClientRect !== "function" ||
+    typeof matchNode.getBoundingClientRect !== "function"
+  ) {
+    return null;
+  }
+  const scrollTop = typeof scrollNode.scrollTop === "number" && Number.isFinite(scrollNode.scrollTop)
+    ? scrollNode.scrollTop
+    : 0;
+  const scrollRect = scrollNode.getBoundingClientRect();
+  const matchRect = matchNode.getBoundingClientRect();
+  if (!Number.isFinite(scrollRect.top) || !Number.isFinite(matchRect.top)) return null;
+  const y = scrollTop + (matchRect.top - scrollRect.top);
+  const height = Number.isFinite(matchRect.height) && matchRect.height > 0 ? matchRect.height : 0;
+  return { y: Math.max(0, y), height };
+}

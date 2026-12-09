@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const platformState = vi.hoisted(() => ({ OS: "web" as string }));
+
 vi.mock("react-native", () => ({
-  Platform: { OS: "web" },
+  Platform: platformState,
   Vibration: { vibrate: vi.fn() },
 }));
 
-import { focusAndSelectInput, subscribeFindShortcuts } from "./web";
+import { focusAndSelectInput, measureMatchInScrollView, subscribeFindShortcuts } from "./web";
 
 interface FakeListener {
   (event: Record<string, unknown>): void;
@@ -65,6 +67,7 @@ let cleanupBrowser: (() => void) | null = null;
 afterEach(() => {
   cleanupBrowser?.();
   cleanupBrowser = null;
+  platformState.OS = "web";
 });
 
 describe("subscribeFindShortcuts", () => {
@@ -226,5 +229,46 @@ describe("focusAndSelectInput", () => {
     focusAndSelectInput({ focus, select });
     expect(focus).toHaveBeenCalledTimes(1);
     expect(select).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("measureMatchInScrollView", () => {
+  it("computes the active match position relative to scroll content on web", () => {
+    const scrollNode = {
+      isConnected: true,
+      scrollTop: 320,
+      getBoundingClientRect: () => ({ top: 100, height: 400 }),
+    };
+    const scrollHandle = { getScrollableNode: () => scrollNode };
+    const matchNode = {
+      isConnected: true,
+      getBoundingClientRect: () => ({ top: 560, height: 18 }),
+    };
+
+    expect(measureMatchInScrollView(scrollHandle, matchNode)).toEqual({
+      y: 780,
+      height: 18,
+    });
+  });
+
+  it("returns null on native platforms or for disconnected elements", () => {
+    const scrollHandle = {
+      scrollTop: 0,
+      isConnected: true,
+      getBoundingClientRect: () => ({ top: 0, height: 400 }),
+    };
+    const matchNode = {
+      isConnected: false,
+      getBoundingClientRect: () => ({ top: 200, height: 18 }),
+    };
+    expect(measureMatchInScrollView(scrollHandle, matchNode)).toBeNull();
+
+    platformState.OS = "android";
+    expect(
+      measureMatchInScrollView(scrollHandle, {
+        isConnected: true,
+        getBoundingClientRect: () => ({ top: 200, height: 18 }),
+      }),
+    ).toBeNull();
   });
 });

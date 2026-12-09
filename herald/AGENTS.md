@@ -36,6 +36,7 @@ compile time. This file covers only what is specific to `herald`.
 | `client/kokoro-voices.ts`    | Deferred Kokoro voice loading and error state for Settings so visiting on another engine never invokes `kokoro`. |
 | `client/herald.tsx`          | The screen: the waiting list as cards, in-window find bar, focused on the `agent` param when given. |
 | `client/find.ts`             | Pure: card text extraction, case-insensitive match indexing, highlight segmentation, find shortcuts. |
+| `client/find-scroll.ts`      | Pure: field/occurrence scroll-target resolution and layout-freshness tracking for find navigation. |
 | `client/sidebar.tsx`         | The sidebar row with its waiting count, and the popover the count opens.                |
 | `client/waiting.ts`          | The one query the screen, the row and the popover all read, and its agent-stream nudge. |
 | `client/rows.ts`             | Pure: Paseo's attention list joined with Herald's entries, and how a row is named.      |
