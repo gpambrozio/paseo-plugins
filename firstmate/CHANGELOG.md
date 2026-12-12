@@ -7,6 +7,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-firstmate` and tagged here, so a version is something to install and a line to
 read before you move.
 
+## [0.5.1] — 2026-12-12
+
+### Fixed
+
+- **FirstMate starts on Windows with Paseo's `.cmd` launcher.** It can find the charter and other
+  templates, interrupt a turn and rename a project even when the launcher or home path contains spaces.
+- **Scheduled watches run on Windows.** FirstMate starts the interpreter named on the first line,
+  accepts scripts without Unix execute bits and stops the process tree on timeout or shutdown.
+
 ## [0.5.0] — 2026-11-20
 
 **Requires Paseo 0.16.** This version does not load on Paseo 0.15 or older; stay on 0.4.2 until you

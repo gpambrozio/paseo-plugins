@@ -1,13 +1,14 @@
 /**
- * Runs one watch script: as it is, by its `#!` line, with its own process group so a timeout takes its
- * children (`gh`, `curl`) with it. Once a run is stopped — timed out, or the plugin shutting down — the
+ * Windows runs the interpreter named by the script and stops its tree through Paseo. POSIX runs
+ * the script in its own process group. On timeout or plugin shutdown, the
  * group gets SIGTERM and, after the grace period, SIGKILL whatever has happened in between: the script
  * exiting on SIGTERM does not mean a child that ignores it, and has let go of the pipes, is gone too.
  *
  * What it prints is kept up to a cap and read to the end regardless, so a chatty script never blocks on
  * a full pipe; stderr is kept as its last lines, which is where an error usually is.
  */
-import { spawn } from "node:child_process";
+import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
+import { readHead, windowsInterpreter } from "./watch-files";
 
 export interface RunOptions {
   cwd: string;
@@ -44,13 +45,36 @@ function killGroup(pid: number | undefined, signal: NodeJS.Signals): void {
   }
 }
 
-export function runWatchScript(path: string, options: RunOptions): Promise<RunResult> {
-  return new Promise((resolve) => {
-    // An abort that has already happened is never replayed to a listener added now, so check it here.
-    if (options.signal?.aborted === true) {
-      resolve({ code: null, timedOut: false, stdout: "", truncated: false, stderr: "", spawnError: "the plugin stopped" });
-      return;
+export async function runWatchScript(path: string, options: RunOptions): Promise<RunResult> {
+  const windows = process.platform === "win32";
+  const failed = (spawnError: string): RunResult => ({
+    code: null, timedOut: false, stdout: "", truncated: false, stderr: "", spawnError,
+  });
+  if (options.signal?.aborted) return failed("the plugin stopped");
+  let child: ReturnType<typeof spawnProcess>;
+  try {
+    let command = path;
+    let args: string[] = [];
+    if (windows) {
+      const interpreter = windowsInterpreter(await readHead(path));
+      // A stop during the read will not be replayed to a listener added after spawning.
+      if (options.signal?.aborted) return failed("the plugin stopped");
+      if (!interpreter) return failed("it needs a #! line naming a Windows interpreter");
+      [command, ...args] = interpreter;
+      args.push(path);
     }
+    child = spawnProcess(command, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: !windows,
+      shell: false,
+    });
+  } catch (error) {
+    return failed(String(error));
+  }
+
+  return new Promise((resolve) => {
     const stdout: Buffer[] = [];
     let stdoutBytes = 0;
     let truncated = false;
@@ -58,19 +82,21 @@ export function runWatchScript(path: string, options: RunOptions): Promise<RunRe
     let timedOut = false;
     let spawnError: string | null = null;
     let settled = false;
+    let stopping = false;
 
-    const child = spawn(path, [], {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: true,
-    });
-
-    let killTimer: NodeJS.Timeout | undefined;
     function stop(): void {
-      if (killTimer !== undefined) return;
+      if (stopping) return;
+      stopping = true;
+      if (windows) {
+        void terminateProcess(child).catch((error) => {
+          console.error("[firstmate] could not stop the watch process tree:", error);
+          child.kill("SIGKILL");
+          finish(null);
+        });
+        return;
+      }
       killGroup(child.pid, "SIGTERM");
-      killTimer = setTimeout(() => killGroup(child.pid, "SIGKILL"), options.killGraceMs ?? 2000);
+      setTimeout(() => killGroup(child.pid, "SIGKILL"), options.killGraceMs ?? 2000);
     }
     const timer = setTimeout(() => {
       timedOut = true;
@@ -79,7 +105,7 @@ export function runWatchScript(path: string, options: RunOptions): Promise<RunRe
     const abort = () => stop();
     options.signal?.addEventListener("abort", abort, { once: true });
 
-    child.stdout.on("data", (chunk: Buffer) => {
+    child.stdout!.on("data", (chunk: Buffer) => {
       const room = options.maxOutputBytes - stdoutBytes;
       if (room <= 0) {
         truncated = true;
@@ -90,7 +116,7 @@ export function runWatchScript(path: string, options: RunOptions): Promise<RunRe
       stdout.push(kept);
       stdoutBytes += kept.length;
     });
-    child.stderr.on("data", (chunk: Buffer) => {
+    child.stderr!.on("data", (chunk: Buffer) => {
       stderr = Buffer.concat([stderr, chunk]);
       if (stderr.length > options.maxErrorBytes) stderr = stderr.subarray(stderr.length - options.maxErrorBytes);
     });
@@ -102,7 +128,7 @@ export function runWatchScript(path: string, options: RunOptions): Promise<RunRe
       // A pending SIGKILL is left to fire: it is for the group, not for the script alone.
       options.signal?.removeEventListener("abort", abort);
       resolve({
-        code,
+        code: windows && stopping ? null : code,
         timedOut,
         stdout: Buffer.concat(stdout).toString("utf8"),
         truncated,

@@ -68,13 +68,20 @@ describe("listWatches", () => {
     expect(invalid.good).toBeNull();
     expect(invalid["no-schedule"]).toMatch(/no "schedule:" comment/);
     expect(invalid["bad-schedule"]).toMatch(/its schedule cannot be read: .*fields/);
-    expect(invalid["not-executable"]).toMatch(/not executable/);
+    if (process.platform === "win32") expect(invalid["not-executable"]).toBeNull();
+    else expect(invalid["not-executable"]).toMatch(/not executable/);
     expect(invalid["no-shebang"]).toMatch(/no #! line/);
     expect(invalid["bad name"]).toMatch(/only letters, digits/);
     expect(watches.find((watch) => watch.name === "bad-schedule")?.scheduleText).toBe("every five minutes");
     expect(watches.find((watch) => watch.name === "good")?.schedule).not.toBeNull();
     // The card's link opens, in the Files view, the very file the runner runs.
     for (const watch of watches) expect(watch.path).toBe(join(home, watchPath(watch.name)));
+  });
+
+  it.runIf(process.platform === "win32")("rejects a schedule with no interpreter after env", async () => {
+    const home = await tempHome();
+    await script(home, "empty", "#!/usr/bin/env\r\n# schedule: * * * * *\r\n");
+    expect((await listWatches(home))[0]?.invalid).toMatch(/interpreter/);
   });
 
   it("finds none in a home without the folder", async () => {
@@ -108,7 +115,7 @@ describe("built-in watches", () => {
     const seeded = await readFile(path, "utf8");
     expect(seeded).toMatch(/firstmate-watch [0-9a-f]{16}/);
     expect(seeded).not.toContain("{{fingerprint}}");
-    expect((await stat(path)).mode & 0o111).not.toBe(0);
+    if (process.platform !== "win32") expect((await stat(path)).mode & 0o111).not.toBe(0);
     const readme = await readFile(join(home, "watches", "README.md"), "utf8");
     expect(readme).toBe(await readTemplate(TEMPLATES.watchesReadme));
     // It is there to be read: the Files view's preview hides an HTML comment, so none of it is in one.

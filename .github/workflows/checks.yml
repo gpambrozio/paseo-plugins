@@ -95,8 +95,8 @@ jobs:
         run: node .github/scripts/check-lucide-icons.mjs skills github-board launchd-jobs herald model-pricing firstmate
 
   plugin:
-    name: ${{ matrix.plugin }}
-    runs-on: ubuntu-latest
+    name: ${{ matrix.plugin }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
     strategy:
@@ -108,6 +108,10 @@ jobs:
         # env exists. Adding a plugin means editing this list, the three script invocations above, and
         # `publish.yml`'s.
         plugin: [skills, github-board, launchd-jobs, herald, model-pricing, firstmate]
+        os: [ubuntu-latest]
+        include:
+          - plugin: firstmate
+            os: windows-latest
     defaults:
       run:
         working-directory: ${{ matrix.plugin }}

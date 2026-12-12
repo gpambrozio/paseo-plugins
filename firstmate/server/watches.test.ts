@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { basename, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runWatchScript, type RunOptions, type RunResult } from "./watch-run";
 import {
@@ -68,7 +68,7 @@ function runner(
     stateFile: paths.stateFile,
     scriptStateRoot: paths.scriptStateRoot,
     run: async (path: string, options: RunOptions) => {
-      const name = path.split("/").pop() ?? "";
+      const name = basename(path);
       runs.push({ name, env: options.env });
       const answer = outputs[name];
       if (answer === undefined) throw new Error(`no stand-in for ${name}`);
@@ -465,40 +465,69 @@ describe("clip", () => {
 });
 
 describe("runWatchScript", () => {
-  async function real(body: string): Promise<string> {
+  async function real(body: string, interpreter = "/usr/bin/env node"): Promise<string> {
     const dir = await tempDir();
-    const path = join(dir, "script");
-    await writeFile(path, `#!/bin/sh\n${body}\n`, "utf8");
+    const path = join(dir, "script & (test)");
+    await writeFile(path, `#!${interpreter}\n${body}\n`, "utf8");
     await chmod(path, 0o755);
     return path;
   }
   const options = { cwd: tmpdir(), env: { PATH: process.env.PATH }, timeoutMs: 5000, maxOutputBytes: 1000, maxErrorBytes: 20 };
 
   it("returns what the script printed, its exit code and the end of its stderr", async () => {
-    const result = await runWatchScript(await real('echo "out"; echo "0123456789012345678901234567890 end" >&2; exit 3'), options);
+    const path = await real('console.log("out"); console.error("0123456789012345678901234567890 end"); process.exitCode = 3');
+    const result = await runWatchScript(path, options);
     expect(result).toMatchObject({ code: 3, timedOut: false, stdout: "out\n", truncated: false, spawnError: null });
     expect(result.stderr).toBe("0123456789012345678901234567890 end\n".slice(-20));
   });
 
   it("cuts stdout at the cap, still reading the rest", async () => {
-    const result = await runWatchScript(await real("yes x | head -c 50000"), { ...options, maxOutputBytes: 100 });
+    const result = await runWatchScript(await real('process.stdout.write("x".repeat(50000))'), { ...options, maxOutputBytes: 100 });
     expect(result).toMatchObject({ code: 0, truncated: true });
     expect(result.stdout).toHaveLength(100);
   });
 
   it("stops a script that runs past its time, children and all", async () => {
     const started = Date.now();
-    const result = await runWatchScript(await real("sleep 30 & sleep 30; wait"), { ...options, timeoutMs: 200, killGraceMs: 200 });
+    const path = await real(`
+      const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+        stdio: "inherit",
+      });
+      console.log(child.pid);
+    `);
+    const result = await runWatchScript(path, { ...options, timeoutMs: 1500, killGraceMs: 200 });
+    expect(result.stdout.trim()).toMatch(/^\d+$/);
+    if (process.platform === "win32") expect(() => process.kill(Number(result.stdout), 0)).toThrow();
     expect(result.timedOut).toBe(true);
     expect(result.code).toBeNull();
     expect(Date.now() - started).toBeLessThan(5000);
   });
 
-  it("kills the whole group after the grace period, even a child that ignores SIGTERM and let go of the pipes", async () => {
+  it.runIf(process.platform === "win32")("stops a child with closed pipes on plugin shutdown", async () => {
+    const pidFile = join(await tempDir(), "child.pid");
+    const path = await real(`
+      const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+        stdio: "ignore",
+      });
+      require("node:fs").writeFileSync(process.env.PID_FILE, String(child.pid));
+    `, `"${process.execPath}"`);
+    const controller = new AbortController();
+    const run = runWatchScript(path, {
+      ...options, env: { ...options.env, PID_FILE: pidFile }, signal: controller.signal,
+    });
+    const pid = await vi.waitFor(async () => Number(await readFile(pidFile, "utf8")), { timeout: 3000 });
+    expect(pid).toBeGreaterThan(0);
+    controller.abort();
+    expect(await run).toMatchObject({ timedOut: false, code: null, spawnError: null });
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+  });
+
+  it.runIf(process.platform !== "win32")("kills a child ignoring SIGTERM with closed pipes after the grace period", async () => {
     const dir = await tempDir();
     const pidFile = join(dir, "child.pid");
     const path = await real(
       `sh -c 'trap "" TERM; echo $$ > "${pidFile}"; while :; do sleep 1; done' >/dev/null 2>&1 </dev/null &\nsleep 30`,
+      "/bin/sh",
     );
     const result = await runWatchScript(path, { ...options, timeoutMs: 300, killGraceMs: 300 });
     expect(result.timedOut).toBe(true);
@@ -522,9 +551,18 @@ describe("runWatchScript", () => {
     const marker = join(dir, "ran");
     const aborted = new AbortController();
     aborted.abort();
-    const result = await runWatchScript(await real(`touch "${marker}"`), { ...options, signal: aborted.signal });
+    const path = await real(`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")`);
+    const result = await runWatchScript(path, { ...options, signal: aborted.signal });
     expect(result.spawnError).toBe("the plugin stopped");
     await expect(readFile(marker, "utf8")).rejects.toThrow(/ENOENT/);
+  });
+
+  it.runIf(process.platform === "win32")("passes a CRLF shebang's flags and a literal script path", async () => {
+    const path = await real('console.log(JSON.stringify([process.execArgv, process.argv[1]]))', '/usr/bin/env -S node --no-warnings\r');
+    const result = await runWatchScript(path, options);
+    expect(JSON.parse(result.stdout)).toEqual([["--no-warnings"], path]);
+    const missing = await real("", "/usr/bin/env firstmate-missing-program");
+    expect((await runWatchScript(missing, options)).spawnError).toMatch(/ENOENT/);
   });
 
   it("says why a script did not start", async () => {

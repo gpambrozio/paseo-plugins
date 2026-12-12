@@ -10,8 +10,16 @@ This file is the plugin's, written once and then yours. It is not a watch, and n
 
 ## Writing a watch
 
-A watch is a script in this folder, run as it is, so it needs a `#!` line and to be executable
-(`chmod +x`). In its first 20 lines it names its schedule in a comment:
+A watch needs a `#!` line and a schedule comment in its first 20 lines. On Windows, name a native
+interpreter on the daemon's PATH. For example, the built-in PR watch needs `node.exe` and `gh.exe`.
+
+```js
+#!/usr/bin/env node
+// schedule: */5 * * * *
+```
+
+Windows also accepts a quoted absolute interpreter path and simple space-separated flags.
+On Unix make the script executable (`chmod +x`) and use its usual interpreter.
 
 ```sh
 #!/bin/sh

@@ -223,12 +223,16 @@ script in the Files view. A watch that fails is reported
 to the first mate once, and shown on the card until it works again.
 
 To write your own, put an executable script in `watches/` with its schedule in a comment near the top,
-crontab style, in the Mac's local time:
+crontab style, in the daemon's local time.
 
 ```sh
 #!/bin/sh
 # schedule: 0 9 * * 1-5
 ```
+
+On Windows, use a native interpreter on the daemon's PATH. For example, start a JavaScript watch
+with `#!/usr/bin/env node` followed by `// schedule: 0 9 * * 1-5`. The built-in PR watch needs
+`node.exe` and `gh.exe`. Windows ignores Unix execute bits.
 
 `watches/README.md` in the home has the details: the schedule syntax, and what a script is given to find
 the home, the backlog, and a folder of its own to remember what it has already reported. Until you edit
