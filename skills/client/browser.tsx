@@ -1,5 +1,5 @@
 import { type PluginHostProps, useAgent, usePaseo, useRpc } from "@getpaseo/plugin/client";
-import { copyText, useToast } from "@getpaseo/plugin/client/react-native";
+import { Markdown, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -298,9 +298,13 @@ function SkillDetail({
               command.
             </Text>
           )}
-          <Text style={styles.body} numberOfLines={lines.body}>
-            {query.data.body}
-          </Text>
+          {frame === "screen" ? (
+            <Markdown>{query.data.body}</Markdown>
+          ) : (
+            <Text style={styles.body} numberOfLines={lines.body}>
+              {query.data.body}
+            </Text>
+          )}
         </>
       )}
     </Frame>

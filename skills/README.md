@@ -9,7 +9,7 @@ shows what its running session reports.
 
 ## Install
 
-Requires the [Paseo](https://paseo.sh) CLI and a running daemon, both **0.9.0 or newer** — as well
+Requires the [Paseo](https://paseo.sh) CLI and a running daemon, both **0.13.0 or newer** — as well
 as the app you view the panel in, which checks the version itself.
 
 ```bash

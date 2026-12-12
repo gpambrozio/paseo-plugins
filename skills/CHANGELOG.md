@@ -7,6 +7,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-skills` and tagged here, so a version is something to install and a line to
 read before you move.
 
+## [Unreleased]
+
+### Changed
+
+- **The Skills tab renders a skill's `SKILL.md` as Markdown.** Headings, lists, code blocks, tables
+  and links now draw with Paseo's own Markdown component, the one the chat uses, from
+  `@getpaseo/plugin/client/ui`. The composer popover keeps its six-line plain-text preview.
+- **Requires Paseo 0.13.0 or newer** (was 0.9.0), the first release whose plugin SDK exports
+  `Markdown`.
+
 ## [0.4.0] — 2026-10-01
 
 ### Added
