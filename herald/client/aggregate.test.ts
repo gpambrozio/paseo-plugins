@@ -143,13 +143,28 @@ describe("combineWaiting", () => {
   });
 
   it("reports an error only when every host failed, with the single host's own message", () => {
-    expect(combineWaiting([host("s1", { flags: failed("boom"), attention: pending })])).toEqual({ waiting: null, error: "boom" });
+    expect(combineWaiting([host("s1", { flags: failed("boom"), attention: failed("no herald") })])).toEqual({
+      waiting: null,
+      error: "boom",
+    });
     expect(
       combineWaiting([
-        host("s1", { flags: failed("boom"), attention: pending }),
-        host("s2", { flags: failed("down"), attention: pending }),
+        host("s1", { flags: failed("boom"), attention: ok(null) }),
+        host("s2", { flags: failed("down"), attention: failed("no herald") }),
       ]).error,
     ).toBe("Host s1: boom; Host s2: down");
+  });
+
+  it("is not a terminal error while any host's Herald is still pending, and keeps what failed in failures", () => {
+    const { waiting, error } = combineWaiting([
+      host("s1", { flags: failed("boom"), attention: failed("no herald") }),
+      host("s2", { flags: failed("down"), attention: pending }),
+    ]);
+    expect(error).toBeNull();
+    expect(waiting?.loading).toBe(true);
+    expect(waiting?.definitive).toBe(false);
+    expect(waiting?.rows).toEqual([]);
+    expect(waiting?.failures.filter((failure) => failure.kind === "agents").map((failure) => failure.serverId)).toEqual(["s1", "s2"]);
   });
 
   it("keeps a host's rows when only its workspace titles or Herald's entries failed", () => {
@@ -175,6 +190,38 @@ describe("combineWaiting", () => {
     expect(waiting?.hostCount).toBe(1);
     expect(waiting?.rows.map((row) => row.agentId)).toEqual(["a1"]);
     expect(waiting?.rows[0]?.herald).toBe("ok");
+  });
+});
+
+describe("combineWaiting: a flags listing cut short of its end", () => {
+  it("keeps the rows it has, is not definitive, and says some agents may be missing", () => {
+    const { waiting, error } = combineWaiting([host("A", { flags: ok([flagged()]), flagsTruncated: true })]);
+    expect(error).toBeNull();
+    expect(waiting?.rows.map((row) => row.agentId)).toEqual(["a2"]);
+    expect(waiting?.definitive).toBe(false);
+    expect(waiting?.failures).toEqual([
+      { serverId: "A", label: "Host A", message: "more agents are flagged than could be listed", kind: "truncated" },
+    ]);
+  });
+
+  it("is never definitive when empty, so the panel cannot claim nothing is waiting", () => {
+    const { waiting } = combineWaiting([host("A", { flags: ok([]), flagsTruncated: true })]);
+    expect(waiting?.rows).toEqual([]);
+    expect(waiting?.definitive).toBe(false);
+  });
+
+  it("marks only the host that was cut short", () => {
+    const { waiting } = combineWaiting([
+      host("A", { flags: ok([flagged()]), flagsTruncated: true }),
+      host("B", { flags: ok([flagged({ id: "a5" })]) }),
+    ]);
+    expect(waiting?.failures.map((failure) => failure.serverId)).toEqual(["A"]);
+    expect(waiting?.rows).toHaveLength(2);
+  });
+
+  it("is definitive again once a complete listing replaces it", () => {
+    const { waiting } = combineWaiting([host("A", { flags: ok([]), flagsTruncated: false })]);
+    expect(waiting?.definitive).toBe(true);
   });
 });
 
@@ -282,7 +329,7 @@ describe("fetchAllPages", () => {
 
   it("follows the cursor, so a waiting agent on page two is found", async function () {
     const all = await fetchAllPages(pages(["a1", "a2"], ["a3"]));
-    expect(all).toEqual(["a1", "a2", "a3"]);
+    expect(all).toEqual({ items: ["a1", "a2", "a3"], truncated: false });
   });
 
   it("passes each page's cursor to the next request, and none to the first", async function () {
@@ -302,7 +349,7 @@ describe("fetchAllPages", () => {
       return { entries: [calls], pageInfo: { hasMore: true, nextCursor: "same" } };
     });
     expect(calls).toBe(2);
-    expect(all).toEqual([1, 2]);
+    expect(all).toEqual({ items: [1, 2], truncated: true });
   });
 
   it("stops at the page cap however much the daemon claims is left", async function () {
@@ -311,7 +358,7 @@ describe("fetchAllPages", () => {
       calls += 1;
       return { entries: [calls], pageInfo: { hasMore: true, nextCursor: String(calls) } };
     }, 3);
-    expect(all).toEqual([1, 2, 3]);
+    expect(all).toEqual({ items: [1, 2, 3], truncated: true });
     expect(calls).toBe(3);
   });
 
@@ -319,7 +366,12 @@ describe("fetchAllPages", () => {
     const all = await fetchAllPages(async function odd() {
       return { entries: ["x"], pageInfo: { hasMore: true, nextCursor: null } };
     });
-    expect(all).toEqual(["x"]);
+    expect(all).toEqual({ items: ["x"], truncated: true });
+  });
+
+  it("is not truncated when the last page falls exactly on the cap", async function () {
+    const all = await fetchAllPages(pages(["a"], ["b"]), 2);
+    expect(all).toEqual({ items: ["a", "b"], truncated: false });
   });
 });
 

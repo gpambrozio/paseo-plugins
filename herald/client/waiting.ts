@@ -34,6 +34,7 @@ import {
   settle,
   type QueryResultLike,
   fetchAllPages,
+  mapSettled,
   remoteHostKeys,
   splitHostKey,
   withTimeout,
@@ -96,6 +97,12 @@ function toFlagged(entries: { agent: FlaggedSnapshot }[]): FlaggedAgent[] {
 type FlaggedSnapshot = Awaited<ReturnType<Paseo["agents"]["list"]>>["entries"][number]["agent"];
 
 /** One host as the queries see it. */
+/** What the flags query holds: the agents, and whether paging stopped short of the listing's end. */
+interface FlagList {
+  agents: FlaggedAgent[];
+  truncated: boolean;
+}
+
 interface Target {
   serverId: string;
   label: string;
@@ -163,15 +170,15 @@ export function useWaiting(host: CurrentHost): WaitingState {
     queries: targets.flatMap((target) => [
       {
         queryKey: flagsKey(target.serverId),
-        queryFn: async function loadFlags(): Promise<FlaggedAgent[]> {
+        queryFn: async function loadFlags(): Promise<FlagList> {
           const api = target.api();
-          const entries = await fetchAllPages(async function page(cursor) {
+          const paged = await fetchAllPages(async function page(cursor) {
             return api.agents.list({
               filter: { requiresAttention: true },
               page: { limit: 100, ...(cursor === undefined ? {} : { cursor }) },
             });
           });
-          return toFlagged(entries);
+          return { agents: toFlagged(paged.items), truncated: paged.truncated };
         },
         refetchInterval: IDLE_REFRESH_MS,
         retry: 1,
@@ -180,10 +187,11 @@ export function useWaiting(host: CurrentHost): WaitingState {
         queryKey: workspacesKey(target.serverId),
         queryFn: async function loadWorkspaces(): Promise<{ id: string; title: string }[]> {
           const api = target.api();
-          const entries = await fetchAllPages(async function page(cursor) {
+          // Titles only name rows, so a cut-short listing keeps the naming fallback.
+          const paged = await fetchAllPages(async function page(cursor) {
             return api.workspaces.list({ page: { limit: 200, ...(cursor === undefined ? {} : { cursor }) } });
           });
-          return entries.map((workspace) => ({ id: workspace.id, title: workspace.title ?? workspace.name }));
+          return paged.items.map((workspace) => ({ id: workspace.id, title: workspace.title ?? workspace.name }));
         },
         refetchInterval: WORKSPACE_REFRESH_MS,
         retry: 1,
@@ -198,13 +206,17 @@ export function useWaiting(host: CurrentHost): WaitingState {
     ]),
   });
 
-  const states: HostState[] = targets.map((target, index) => ({
-    serverId: target.serverId,
-    label: target.label,
-    flags: settle(results[index * 3] as QueryResultLike<FlaggedAgent[]>),
-    workspaces: settle(results[index * 3 + 1] as QueryResultLike<{ id: string; title: string }[]>),
-    attention: settle(results[index * 3 + 2] as QueryResultLike<AttentionEntry[] | null>),
-  }));
+  const states: HostState[] = targets.map((target, index) => {
+    const flagList = settle(results[index * 3] as QueryResultLike<FlagList>);
+    return {
+      serverId: target.serverId,
+      label: target.label,
+      flags: mapSettled(flagList, (list) => list.agents),
+      flagsTruncated: flagList.status === "success" && flagList.data.truncated,
+      workspaces: settle(results[index * 3 + 1] as QueryResultLike<{ id: string; title: string }[]>),
+      attention: settle(results[index * 3 + 2] as QueryResultLike<AttentionEntry[] | null>),
+    };
+  });
   const { waiting, error } = combineWaiting(states);
   return {
     data: waiting ?? undefined,
