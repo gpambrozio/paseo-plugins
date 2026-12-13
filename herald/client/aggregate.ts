@@ -30,6 +30,8 @@ export interface HostState {
   label: string;
   /** Paseo's agents flagged as needing attention. */
   flags: Settled<FlaggedAgent[]>;
+  /** The flags listing stopped with more still advertised, so `flags` may miss some agents. */
+  flagsTruncated?: boolean;
   /** Workspace id and the title it is currently shown under. Names only: a failure drops nothing. */
   workspaces: Settled<{ id: string; title: string }[]>;
   /** Herald's entries; `null` data means no Herald is known to run there. */
@@ -40,8 +42,8 @@ export interface HostFailure {
   serverId: string;
   label: string;
   message: string;
-  /** Which read failed: Paseo's agent list, or Herald's entries. */
-  kind: "agents" | "herald";
+  /** Which read fell short: Paseo's agent list, Herald's entries, or an agent list cut short of its end. */
+  kind: "agents" | "herald" | "truncated";
 }
 
 export interface Waiting {
@@ -103,6 +105,14 @@ export function settle<T>(result: QueryResultLike<T>): Settled<T> {
   return { status: "pending" };
 }
 
+/** The same outcome with its data converted; pending and error pass through. */
+export function mapSettled<T, U>(settled: Settled<T>, convert: (data: T) => U): Settled<U> {
+  if (settled.status !== "success") return settled;
+  return settled.stale === undefined
+    ? { status: "success", data: convert(settled.data) }
+    : { status: "success", data: convert(settled.data), stale: settled.stale };
+}
+
 export function combineWaiting(hosts: HostState[]): { waiting: Waiting | null; error: string | null } {
   const failures: HostFailure[] = [];
   const rows: Row[] = [];
@@ -110,6 +120,7 @@ export function combineWaiting(hosts: HostState[]): { waiting: Waiting | null; e
   let anyUsable = false;
   let loading = false;
   let attentionIncomplete = false;
+  let attentionPending = false;
   hosts.forEach((host) => {
     const identity = { serverId: host.serverId, label: host.label };
     const flagsData = host.flags.status === "success" ? host.flags.data : null;
@@ -119,8 +130,12 @@ export function combineWaiting(hosts: HostState[]): { waiting: Waiting | null; e
     if (host.flags.status === "success" && host.flags.stale !== undefined) {
       failures.push({ ...identity, message: `${host.flags.stale} (showing the last list)`, kind: "agents" });
     }
+    if (host.flags.status === "success" && host.flagsTruncated === true) {
+      failures.push({ ...identity, message: "more agents are flagged than could be listed", kind: "truncated" });
+    }
     if (host.attention.status === "pending") {
       loading = true;
+      attentionPending = true;
     } else if (host.attention.status === "error") {
       attentionIncomplete = true;
       failures.push({ ...identity, message: host.attention.message, kind: "herald" });
@@ -141,7 +156,7 @@ export function combineWaiting(hosts: HostState[]): { waiting: Waiting | null; e
   });
   const agentFailures = failures.filter((failure) => failure.kind === "agents");
   const allFailed =
-    hosts.length > 0 && hosts.every((host) => host.flags.status === "error") && !anyUsable;
+    hosts.length > 0 && hosts.every((host) => host.flags.status === "error") && !anyUsable && !attentionPending;
   if (allFailed) {
     return {
       waiting: null,
@@ -175,24 +190,41 @@ export interface Page<T> {
 /** A ceiling, so a daemon that never stops saying "more" cannot loop the poll forever. */
 export const MAX_PAGES = 10;
 
+/** What paging collected, and whether it reached the listing's end. */
+export interface Paged<T> {
+  items: T[];
+  /** Paging stopped — at the cap, on a missing cursor or on a repeated one — with more still advertised. */
+  truncated: boolean;
+}
+
 /** Every page of a listing, following the cursor, up to `maxPages`. */
 export async function fetchAllPages<T>(
   listPage: (cursor: string | undefined) => Promise<Page<T>>,
   maxPages: number = MAX_PAGES,
-): Promise<T[]> {
-  const all: T[] = [];
+): Promise<Paged<T>> {
+  const items: T[] = [];
   const seen = new Set<string>();
   let cursor: string | undefined;
+  let truncated = false;
   for (let page = 0; page < maxPages; page += 1) {
     const result = await listPage(cursor);
-    all.push(...result.entries);
+    items.push(...result.entries);
     const next = result.pageInfo.nextCursor;
-    // A daemon that repeats a cursor would be asked for the same page until the cap.
-    if (!result.pageInfo.hasMore || next === null || seen.has(next)) break;
+    if (!result.pageInfo.hasMore) {
+      truncated = false;
+      break;
+    }
+    // More is advertised. A missing cursor, or one already used (a daemon that repeats it would be
+    // asked for the same page until the cap), means the rest cannot be reached.
+    if (next === null || seen.has(next)) {
+      truncated = true;
+      break;
+    }
     seen.add(next);
     cursor = next;
+    truncated = true;
   }
-  return all;
+  return { items, truncated };
 }
 
 /** Rejects after `ms` when `promise` has not settled, so an optional call cannot stall its host. */

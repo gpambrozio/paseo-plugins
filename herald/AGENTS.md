@@ -487,7 +487,13 @@ badge and screen stayed empty. Now the list is read from all of them, and four f
   and its data stays on screen until the answer replaces it (an unloaded host's entries are replaced
   by "no Herald there"). Attention keys are stable per host (`client/queries.ts`); nothing global
   is in a key, or a mute or another host's registration would start fresh, empty queries everywhere.
-  A throwing roster listener is caught so it cannot strand a registration.
+  A throwing roster listener is caught so it cannot strand a registration. `bindRosterInvalidation`
+  is bound once per `QueryClient` and registry (reference-counted), so the sidebar and the screen
+  share one subscription, and on a roster change it *cancels* that host's attention query before
+  refetching: a first request still in flight has no data to protect, `invalidateQueries` alone would
+  join it, and the retired instance's late answer or failure would stand in for the replacement.
+  Cancelling keeps `revert: true` (TanStack's default) — established data stays, a first load goes
+  back to pending, and nothing dispatches an error between the cancel and the new request.
 - **Identity is `(serverId, agentId)`.** Agent and workspace ids are only unique per host: rows are
   keyed with `rowKey`, workspace titles with `workspaceKey`, and the screen's focus param is a pair
   (`agent` and `host`; a link saved without `host` still matches by agent). Opening an agent passes
@@ -514,7 +520,12 @@ badge and screen stayed empty. Now the list is read from all of them, and four f
   waiting". Only when every host's agent list failed and no Herald entries came from anywhere is
   there an `error`, so a lone host shows the error it always did. Flags and workspaces follow `pageInfo.nextCursor` (`fetchAllPages`, capped at
   10 pages) so a waiting agent beyond the first 100 is not lost — it matters most on a host with no
-  Herald, where flags are the only source. The query cache is TanStack's; there is no manual cache.
+  Herald, where flags are the only source. `fetchAllPages` returns `{ items, truncated }`: stopping at
+  the cap, on a missing cursor or on a repeated one while more is advertised is `truncated`. A
+  truncated flags listing keeps its rows but adds a `"truncated"` failure and makes the list not
+  `definitive`, so the panel never says nothing waits on a list it could not finish; a truncated
+  workspace listing only costs a title (the naming fallback). `allFailed` is terminal only once no
+  host's Herald is still pending. The query cache is TanStack's; there is no manual cache.
 
 The nudges open one agents observation per online host (`useWaitingNudges`), release them all
 when the set of hosts changes or the component unmounts, and refresh only the host that reported. A remote watch takes a *getter* for its
