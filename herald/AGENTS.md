@@ -442,9 +442,10 @@ too: Settings › Sidebar keys the row's order and hidden state on the item id, 
 `/plugin/herald/sidebar/herald` link resolves to the screen of the same id. Rename neither.
 
 The row counts `rows.length` from `useWaiting` (`client/waiting.ts`), the same join the screen draws,
-so the badge and the screen cannot disagree. It is one react-query key, and Paseo gives a plugin one
-query cache per installation — screen, sidebar item and popover alike — so with the screen open
-beside the sidebar they poll once between them. The row is always mounted while the sidebar is, so
+so the badge and the screen cannot disagree. It is one set of react-query keys per host, and Paseo
+gives a plugin one query cache per installation — screen, sidebar item and popover alike — so with the
+screen and the sidebar of the same installation open they poll once between them. (Items drawn from
+different installations, i.e. different hosts, have caches of their own and can briefly differ.) The row is always mounted while the sidebar is, so
 it is what keeps the list fresh off the screen; it also opens its own agent observation
 (`useWaitingNudges`), which it releases on unmount. The popover does not open one: it lives only
 while open, under a row that is already listening.
@@ -452,7 +453,7 @@ while open, under a row that is already listening.
 The row itself opens the screen, as the 0.10 item did. The count is a separate pressable in the
 row's `trailing` slot, which the host draws beside the row's pressable, and it opens the popover.
 `PluginPopoverProps` carries no `navigation`, so a pick in the popover cannot open the agent; it
-opens the screen with `params: { agent }`, and the screen scrolls that card into view once — when
+opens the screen with `params: { agent, host }`, and the screen scrolls that card into view once — when
 the card has laid out — and outlines it for as long as the param stands. A param rather than state,
 so a reload and back/forward keep it.
 
@@ -478,22 +479,34 @@ badge and screen stayed empty. Now the list is read from all of them, and four f
   its server id from `paseo.agents.ref(id).address.serverId` (local, no request; null until the
   connection has said who it is, so it is read lazily), and a mounted component reports the app's own
   `host.id`, which outranks it. A host with no registered instance — Herald not installed there, or an
-  older Herald without this registry — lists from Paseo's flags alone, its rows marked `heraldHost:
-  false`, with no speaker.
+  older Herald without this registry — lists from Paseo's flags alone, its rows marked
+  `herald: "absent"`, with no speaker. A registered Herald that did not answer in time is
+  `"unavailable"` and one still being asked is `"loading"`; the cards say which. The registry also
+  has `subscribe`/`version` (a `useSyncExternalStore` source), so a host whose Herald registers late
+  refreshes its summaries and speaker at once instead of at the next poll.
 - **Identity is `(serverId, agentId)`.** Agent and workspace ids are only unique per host: rows are
   keyed with `rowKey`, workspace titles with `workspaceKey`, and the screen's focus param is a pair
   (`agent` and `host`; a link saved without `host` still matches by agent). Opening an agent passes
   `serverId` to `navigation.openAgent`; replaying one goes to that host's announcer, so its voice,
   settings and renderer are the ones used. The mute flag is the one thing shared across hosts: it
   lives in the registry, not a module variable, or the screen's mute button would silence only the
-  bundle it is drawn from.
-- **A host that fails does not blank the rest.** `loadWaiting` (`client/aggregate.ts`) loads each host
-  on its own; a failing host lands in `failures` and the screen names it in a banner. Only when every
-  host failed does the query reject, so a lone host shows the error it always did. Herald's own RPC
-  failing on a host that Paseo answers for is softer still: that host's rows list without summaries.
+  bundle it is drawn from; every mounted screen subscribes to it. Muting also stops what is being
+  said, and every delivery rechecks `stopped` and the mute right before playing and again after
+  `renderSpeech` resolves *or fails* (a failed render must not fall through to the browser voice
+  after an unload or a mute); only *Test voice* bypasses it, as an explicit flag in the queue. This
+  holds for 0.9.0+ bundles: an older Herald on another host reads its own mute and keeps speaking.
+- **Nothing waits on anything else.** Each host has three queries — Paseo's flags, workspace titles,
+  Herald's entries — each polled and failing alone (`useQueries`; `combineWaiting` in
+  `client/aggregate.ts` folds what has settled). A slow host publishes later and never delays another
+  host's rows; Herald's entries have an 8 s deadline and the flags list without them meanwhile; a
+  workspace-title failure drops no row. A host whose flags failed lands in `failures` and the screen
+  names it in a banner; only when every host failed is there an `error`, so a lone host shows the
+  error it always did. Flags and workspaces follow `pageInfo.nextCursor` (`fetchAllPages`, capped at
+  10 pages) so a waiting agent beyond the first 100 is not lost — it matters most on a host with no
+  Herald, where flags are the only source. The query cache is TanStack's; there is no manual cache.
 
-The nudges open one agents observation per online host (`useWaitingNudges`) and release them all
-when the set of hosts changes or the component unmounts. A remote watch takes a *getter* for its
+The nudges open one agents observation per online host (`useWaitingNudges`), release them all
+when the set of hosts changes or the component unmounts, and refresh only the host that reported. A remote watch takes a *getter* for its
 client (`watchAgents(() => getPaseoClient(id), …)`) and asks again at each reopen. Row labels name
 the host only when more than one was read (`Waiting.hostCount`).
 

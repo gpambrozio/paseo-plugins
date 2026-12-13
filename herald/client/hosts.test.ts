@@ -7,7 +7,9 @@ import { createHeraldHosts, serverIdOf, type HeraldInstance } from "./hosts";
 function instance(serverId: string | null): HeraldInstance {
   return {
     serverId: () => serverId,
-    listAttention: async () => [],
+    listAttention: async function listAttention() {
+      return [];
+    },
     announcer: () => ({}) as Announcer,
   };
 }
@@ -58,6 +60,54 @@ describe("the shared host registry", () => {
     const hosts = createHeraldHosts({});
     hosts.register(instance(null));
     expect(hosts.find("s1")).toBeNull();
+  });
+
+  it("tells subscribers when the roster changes, and the version moves with it", () => {
+    const hosts = createHeraldHosts({});
+    let calls = 0;
+    const unsubscribe = hosts.subscribe(() => {
+      calls += 1;
+    });
+    const start = hosts.version();
+    const leave = hosts.register(instance("s2"));
+    expect(calls).toBe(1);
+    expect(hosts.version()).toBe(start + 1);
+    leave();
+    expect(calls).toBe(2);
+    // A second cleanup changes nothing, so it says nothing.
+    leave();
+    expect(calls).toBe(2);
+    unsubscribe();
+    hosts.register(instance("s3"));
+    expect(calls).toBe(2);
+  });
+
+  it("lets a view that mounted before a host's Herald loaded find it once it registers", () => {
+    const root = {};
+    const view = createHeraldHosts(root);
+    let seen: HeraldInstance | null = null;
+    view.subscribe(() => {
+      seen = view.find("s2");
+    });
+    const late = instance("s2");
+    createHeraldHosts(root).register(late);
+    expect(seen).toBe(late);
+  });
+
+  it("tells subscribers when the shared mute flag changes, once per change", () => {
+    const root = {};
+    const first = createHeraldHosts(root);
+    const second = createHeraldHosts(root);
+    let calls = 0;
+    second.subscribe(() => {
+      calls += 1;
+    });
+    first.setMuted(true);
+    first.setMuted(true);
+    expect(calls).toBe(1);
+    expect(second.isMuted()).toBe(true);
+    first.setMuted(false);
+    expect(calls).toBe(2);
   });
 
   it("shares one mute flag across hosts", () => {

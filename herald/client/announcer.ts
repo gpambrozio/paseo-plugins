@@ -57,6 +57,11 @@ export function isMutedHere(): boolean {
 
 export function setMutedHere(muted: boolean): void {
   heraldHosts.setMuted(muted);
+  // Muting silences what is being said, not just what comes next.
+  if (muted) {
+    stopSpeaking();
+    stopAudio();
+  }
 }
 
 /** What is said for an entry, or null when there is nothing to say yet or ever. */
@@ -152,10 +157,13 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
    * otherwise. A failed render or a refused playback falls through to the
    * browser voice rather than to silence, and is logged once.
    */
-  async function deliverNow(text: string, settings: SpeechSettings): Promise<void> {
+  async function deliverNow(text: string, settings: SpeechSettings, bypassMute: boolean): Promise<void> {
     // Checked here rather than only at the call site: this runs once per
-    // queued delivery, and a reload can stop the announcer while one waits.
-    if (stopped) return;
+    // queued delivery, and a reload can stop the announcer while one waits —
+    // or the user can mute while it does. Only *Test voice* is exempt from
+    // the mute, since it is how the voice is checked while it is on.
+    const allowed = () => !stopped && (bypassMute || !isMutedHere());
+    if (!allowed()) return;
     if (speechPlatform() === "mobile") {
       vibrate();
       return;
@@ -166,27 +174,30 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
       const voice = engine === "kokoro" ? settings.kokoroVoice : settings.sayVoice;
       try {
         const audio = await client.rpc(renderSpeech, { engine, text, voice, rate });
-        if (stopped) return;
+        if (!allowed()) return;
         await playAudio(`data:${audio.mimeType};base64,${audio.base64}`);
         return;
       } catch (error) {
+        // The render may have failed because this client was unloaded, or taken a while
+        // enough for a mute: either way the browser voice must not take over.
+        if (!allowed()) return;
         if (!warnedSay) {
           warnedSay = true;
           console.warn(`[herald] the daemon's ${engine} voice is unavailable, using the browser voice`, error);
         }
       }
     }
-    if (!canSpeak()) return;
+    if (!canSpeak() || !allowed()) return;
     await speak(text, { voice: settings.voice, rate });
   }
 
-  function deliver(text: string, settings: SpeechSettings): Promise<void> {
+  function deliver(text: string, settings: SpeechSettings, bypassMute = false): Promise<void> {
     const next = chain.then(
       function run() {
-        return deliverNow(text, settings);
+        return deliverNow(text, settings, bypassMute);
       },
       function runAfterFailure() {
-        return deliverNow(text, settings);
+        return deliverNow(text, settings, bypassMute);
       },
     );
     chain = next.catch(() => {});
@@ -277,9 +288,10 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
     async speakText(text, options) {
       primeSpeech();
       const settings = await readSettings();
-      const blocked = options?.force === true ? null : blockedMessage(settings);
+      const force = options?.force === true;
+      const blocked = force ? null : blockedMessage(settings);
       if (blocked !== null) return blocked;
-      await deliver(text, settings);
+      await deliver(text, settings, force);
       return null;
     },
   };
