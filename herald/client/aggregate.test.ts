@@ -5,6 +5,7 @@ import {
   combineWaiting,
   fetchAllPages,
   remoteHostKeys,
+  settle,
   splitHostKey,
   withTimeout,
   type HostState,
@@ -105,7 +106,7 @@ describe("combineWaiting", () => {
   });
 
   it("is not ready, and not an error, while the only host is still loading", () => {
-    expect(combineWaiting([host("A", { flags: pending })])).toEqual({ waiting: null, error: null });
+    expect(combineWaiting([host("A", { flags: pending, attention: pending })])).toEqual({ waiting: null, error: null });
     expect(combineWaiting([])).toEqual({ waiting: null, error: null });
   });
 
@@ -137,14 +138,17 @@ describe("combineWaiting", () => {
     expect(error).toBeNull();
     expect(waiting?.rows.map((row) => row.serverId)).toEqual(["s1"]);
     expect(waiting?.failures).toEqual([
-      { serverId: "s2", label: "Host s2", message: "Paseo host is disconnected: s2" },
+      { serverId: "s2", label: "Host s2", message: "Paseo host is disconnected: s2", kind: "agents" },
     ]);
   });
 
   it("reports an error only when every host failed, with the single host's own message", () => {
-    expect(combineWaiting([host("s1", { flags: failed("boom") })])).toEqual({ waiting: null, error: "boom" });
+    expect(combineWaiting([host("s1", { flags: failed("boom"), attention: pending })])).toEqual({ waiting: null, error: "boom" });
     expect(
-      combineWaiting([host("s1", { flags: failed("boom") }), host("s2", { flags: failed("down") })]).error,
+      combineWaiting([
+        host("s1", { flags: failed("boom"), attention: pending }),
+        host("s2", { flags: failed("down"), attention: pending }),
+      ]).error,
     ).toBe("Host s1: boom; Host s2: down");
   });
 
@@ -153,7 +157,9 @@ describe("combineWaiting", () => {
       host("s1", { flags: ok([flagged()]), workspaces: failed("no workspaces"), attention: failed("timed out") }),
       host("s2", { flags: ok([flagged({ id: "a4" })]), attention: ok(null) }),
     ]);
-    expect(waiting?.failures).toEqual([]);
+    expect(waiting?.failures).toEqual([
+      { serverId: "s1", label: "Host s1", message: "timed out", kind: "herald" },
+    ]);
     // Equal times tie-break on the row key, so s1 comes first.
     expect(waiting?.rows.map((row) => [row.serverId, row.herald, row.entry])).toEqual([
       ["s1", "unavailable", null],
@@ -169,6 +175,94 @@ describe("combineWaiting", () => {
     expect(waiting?.hostCount).toBe(1);
     expect(waiting?.rows.map((row) => row.agentId)).toEqual(["a1"]);
     expect(waiting?.rows[0]?.herald).toBe("ok");
+  });
+});
+
+describe("combineWaiting: sources that arrive or fail independently", () => {
+  const finishedEntry = entry({ agentId: "a9", reason: "finished", eventId: "e9" });
+
+  it("surfaces a Herald card while the flags list is still pending", () => {
+    const { waiting } = combineWaiting([host("A", { flags: pending, attention: ok([finishedEntry]) })]);
+    expect(waiting?.rows.map((row) => row.agentId)).toEqual(["a9"]);
+    expect(waiting?.loading).toBe(true);
+    expect(waiting?.definitive).toBe(false);
+  });
+
+  it("surfaces a Herald card when the flags list failed, and reports the failure", () => {
+    const { waiting, error } = combineWaiting([host("A", { flags: failed("flags down"), attention: ok([finishedEntry]) })]);
+    expect(error).toBeNull();
+    expect(waiting?.rows.map((row) => row.agentId)).toEqual(["a9"]);
+    expect(waiting?.failures).toEqual([
+      { serverId: "A", label: "Host A", message: "flags down", kind: "agents" },
+    ]);
+    expect(waiting?.definitive).toBe(false);
+  });
+
+  it("is not a definitive empty list while only finished flags are in and Herald's entries are pending", () => {
+    const { waiting } = combineWaiting([
+      host("A", { flags: ok([flagged({ attentionReason: "finished" })]), attention: pending }),
+    ]);
+    expect(waiting?.rows).toEqual([]);
+    expect(waiting?.loading).toBe(true);
+    expect(waiting?.definitive).toBe(false);
+  });
+
+  it("is definitive only once every source on every host has answered cleanly", () => {
+    expect(combineWaiting([host("A")]).waiting?.definitive).toBe(true);
+    expect(combineWaiting([host("A"), host("B", { attention: pending })]).waiting?.definitive).toBe(false);
+    expect(combineWaiting([host("A"), host("B", { attention: failed("timed out") })]).waiting?.definitive).toBe(false);
+    // No Herald on a host is an answer: Paseo's flags are then all there is.
+    expect(combineWaiting([host("A", { attention: ok(null) })]).waiting?.definitive).toBe(true);
+  });
+
+  it("lists the other host's rows and reports Herald timing out on one", () => {
+    const { waiting } = combineWaiting([
+      host("A", { attention: ok([entry()]) }),
+      host("B", { flags: ok([flagged({ id: "b1" })]), attention: failed("Herald timed out") }),
+    ]);
+    expect(waiting?.rows.map((row) => [row.serverId, row.herald])).toEqual(
+      expect.arrayContaining([["A", "ok"], ["B", "unavailable"]]),
+    );
+    expect(waiting?.failures).toEqual([{ serverId: "B", label: "Host B", message: "Herald timed out", kind: "herald" }]);
+  });
+
+  it("still reports an error, and no spinner state, when every host failed outright", () => {
+    expect(combineWaiting([host("A", { flags: failed("down"), attention: failed("down too") })]).error).toBe("down");
+  });
+});
+
+describe("combineWaiting: a refresh that failed after a good answer", () => {
+  it("keeps the last flags but reports the failed refresh, never presenting them as current", () => {
+    const { waiting } = combineWaiting([
+      host("A", { flags: { status: "success", data: [flagged()], stale: "socket closed" } }),
+    ]);
+    expect(waiting?.rows.map((row) => row.agentId)).toEqual(["a2"]);
+    expect(waiting?.failures).toEqual([
+      { serverId: "A", label: "Host A", message: "socket closed (showing the last list)", kind: "agents" },
+    ]);
+    expect(waiting?.definitive).toBe(false);
+  });
+
+  it("marks the host's summaries unavailable when only Herald's refresh failed", () => {
+    const { waiting } = combineWaiting([
+      host("A", {
+        flags: ok([flagged()]),
+        attention: { status: "success", data: [entry({ agentId: "a1" })], stale: "timed out" },
+      }),
+    ]);
+    expect(waiting?.rows.map((row) => [row.agentId, row.herald, row.entry?.eventId ?? null])).toEqual(
+      expect.arrayContaining([["a1", "unavailable", "e1"], ["a2", "unavailable", null]]),
+    );
+    expect(waiting?.failures).toHaveLength(1);
+    expect(waiting?.definitive).toBe(false);
+  });
+
+  it("does not turn a stale answer into the all-hosts-failed error", () => {
+    const { waiting, error } = combineWaiting([
+      host("A", { flags: { status: "success", data: [], stale: "down" } }),
+    ]);
+    expect(error).toBeNull();
+    expect(waiting).not.toBeNull();
   });
 });
 
@@ -199,6 +293,16 @@ describe("fetchAllPages", () => {
       return inner(cursor);
     });
     expect(seen).toEqual([undefined, "1", "2"]);
+  });
+
+  it("stops on a repeated cursor instead of re-reading the same page until the cap", async function () {
+    let calls = 0;
+    const all = await fetchAllPages(async function stuck() {
+      calls += 1;
+      return { entries: [calls], pageInfo: { hasMore: true, nextCursor: "same" } };
+    });
+    expect(calls).toBe(2);
+    expect(all).toEqual([1, 2]);
   });
 
   it("stops at the page cap however much the daemon claims is left", async function () {
@@ -266,5 +370,28 @@ describe("remoteHostKeys", () => {
   it("keeps a label that contains the separator whole", () => {
     const [key] = remoteHostKeys([{ serverId: "s2", label: "a\u0000b", status: "online" }], "s1");
     expect(splitHostKey(key ?? "")).toEqual({ serverId: "s2", label: "a\u0000b" });
+  });
+});
+
+describe("settle", () => {
+  it("is pending with nothing, success with data, and error without data", () => {
+    expect(settle({ data: undefined, status: "pending", error: null })).toEqual({ status: "pending" });
+    expect(settle({ data: [1], status: "success", error: null })).toEqual({ status: "success", data: [1] });
+    expect(settle({ data: undefined, status: "error", error: new Error("boom") })).toEqual({
+      status: "error",
+      message: "boom",
+    });
+  });
+
+  it("does not let cached data hide a refetch that failed: the data stays, marked stale", () => {
+    expect(settle({ data: [1], status: "error", error: new Error("socket closed") })).toEqual({
+      status: "success",
+      data: [1],
+      stale: "socket closed",
+    });
+  });
+
+  it("stringifies a non-Error failure", () => {
+    expect(settle({ data: undefined, status: "error", error: "plain" })).toEqual({ status: "error", message: "plain" });
   });
 });

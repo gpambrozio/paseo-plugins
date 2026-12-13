@@ -31,6 +31,8 @@ import { useEffect, useSyncExternalStore } from "react";
 import { listAttention, type AttentionEntry } from "../shared/herald";
 import {
   combineWaiting,
+  settle,
+  type QueryResultLike,
   fetchAllPages,
   remoteHostKeys,
   splitHostKey,
@@ -41,6 +43,7 @@ import {
 } from "./aggregate";
 import { watchAgents } from "./agents";
 import { heraldHosts, noteServerId } from "./hosts";
+import { attentionKey, bindRosterInvalidation, flagsKey, WAITING_ROOT, workspacesKey } from "./queries";
 import type { FlaggedAgent } from "./rows";
 
 export type { Waiting } from "./aggregate";
@@ -53,8 +56,6 @@ export interface CurrentHost {
   id: string;
   label: string;
 }
-
-const WAITING_ROOT = ["herald", "waiting"] as const;
 
 const IDLE_REFRESH_MS = 10_000;
 const BUSY_REFRESH_MS = 2_500;
@@ -104,21 +105,6 @@ interface Target {
   attention: () => Promise<AttentionEntry[] | null>;
 }
 
-interface QueryResultLike<T> {
-  data: T | undefined;
-  status: "pending" | "error" | "success";
-  error: unknown;
-}
-
-/** What a query has so far. Data from an earlier success outlives a later failed refresh. */
-function settle<T>(result: QueryResultLike<T>): Settled<T> {
-  if (result.data !== undefined) return { status: "success", data: result.data };
-  if (result.status === "error") {
-    return { status: "error", message: result.error instanceof Error ? result.error.message : String(result.error) };
-  }
-  return { status: "pending" };
-}
-
 export interface WaitingState {
   /** Undefined until some host has answered. */
   data: Waiting | undefined;
@@ -140,8 +126,10 @@ export function useWaiting(host: CurrentHost): WaitingState {
   const list = useRpc(listAttention);
   const queryClient = useQueryClient();
   const connected = useConnectedHosts();
-  // Rereads Herald's entries when a host's Herald registers or leaves.
-  const roster = useSyncExternalStore(heraldHosts.subscribe, heraldHosts.version, heraldHosts.version);
+  // Redraws when a host's Herald registers or leaves (its speaker, its "no Herald" copy), and
+  // re-asks just that host's Herald. Mute is not part of this: it is a separate store.
+  useSyncExternalStore(heraldHosts.subscribeRoster, heraldHosts.rosterVersion, heraldHosts.rosterVersion);
+  useEffect(() => bindRosterInvalidation(queryClient, heraldHosts), [queryClient]);
   // The app's own word for which host this bundle serves, for `client/hosts.ts`.
   useEffect(() => {
     noteServerId(host.id);
@@ -174,7 +162,7 @@ export function useWaiting(host: CurrentHost): WaitingState {
   const results = useQueries({
     queries: targets.flatMap((target) => [
       {
-        queryKey: [...WAITING_ROOT, "flags", target.serverId],
+        queryKey: flagsKey(target.serverId),
         queryFn: async function loadFlags(): Promise<FlaggedAgent[]> {
           const api = target.api();
           const entries = await fetchAllPages(async function page(cursor) {
@@ -189,7 +177,7 @@ export function useWaiting(host: CurrentHost): WaitingState {
         retry: 1,
       },
       {
-        queryKey: [...WAITING_ROOT, "workspaces", target.serverId],
+        queryKey: workspacesKey(target.serverId),
         queryFn: async function loadWorkspaces(): Promise<{ id: string; title: string }[]> {
           const api = target.api();
           const entries = await fetchAllPages(async function page(cursor) {
@@ -201,10 +189,8 @@ export function useWaiting(host: CurrentHost): WaitingState {
         retry: 1,
       },
       {
-        queryKey: [...WAITING_ROOT, "attention", target.serverId, roster],
+        queryKey: attentionKey(target.serverId),
         queryFn: target.attention,
-        // Keeps the entries on screen while a roster change reloads them.
-        placeholderData: (previous: AttentionEntry[] | null | undefined) => previous,
         refetchInterval: (query: { state: { data: AttentionEntry[] | null | undefined } }) =>
           query.state.data?.some((entry) => entry.summary.status === "pending") ? BUSY_REFRESH_MS : IDLE_REFRESH_MS,
         retry: false,
@@ -253,8 +239,8 @@ export function useWaitingNudges(host: CurrentHost): void {
           timers.delete(serverId);
           // `cancelRefetch: false` joins a load already in flight — the screen
           // and the sidebar row both listen — rather than restarting it.
-          void queryClient.invalidateQueries({ queryKey: [...WAITING_ROOT, "flags", serverId] }, { cancelRefetch: false });
-          void queryClient.invalidateQueries({ queryKey: [...WAITING_ROOT, "attention", serverId] }, { cancelRefetch: false });
+          void queryClient.invalidateQueries({ queryKey: flagsKey(serverId) }, { cancelRefetch: false });
+          void queryClient.invalidateQueries({ queryKey: attentionKey(serverId) }, { cancelRefetch: false });
         }, NUDGE_DEBOUNCE_MS),
       );
     }

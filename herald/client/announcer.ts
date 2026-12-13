@@ -56,12 +56,17 @@ export function isMutedHere(): boolean {
 }
 
 export function setMutedHere(muted: boolean): void {
+  // Muting silences what is being said, not just what comes next — in every registered bundle
+  // (`HeraldHosts.setMuted` reaches each one's `stopPlayback`), and here too in case this one
+  // has not registered.
   heraldHosts.setMuted(muted);
-  // Muting silences what is being said, not just what comes next.
-  if (muted) {
-    stopSpeaking();
-    stopAudio();
-  }
+  if (muted) stopPlayback();
+}
+
+/** This bundle's own playback: its audio element, and the renderer's Web Speech. */
+function stopPlayback(): void {
+  stopSpeaking();
+  stopAudio();
 }
 
 /** What is said for an entry, or null when there is nothing to say yet or ever. */
@@ -79,6 +84,8 @@ export function speechText(entry: AttentionEntry): string | null {
 
 export interface Announcer {
   stop(): void;
+  /** Stops what is playing now, and leaves the announcer running. */
+  stopPlayback(): void;
   /** Poll now rather than at the next tick. */
   poke(): void;
   readSettings(): Promise<SpeechSettings>;
@@ -266,6 +273,7 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
       stopAudio();
       if (active === announcer) active = null;
     },
+    stopPlayback,
     poke() {
       schedule(0);
     },

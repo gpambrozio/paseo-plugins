@@ -1,11 +1,12 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { Announcer } from "./announcer";
 import { createHeraldHosts, serverIdOf, type HeraldInstance } from "./hosts";
 
-function instance(serverId: string | null): HeraldInstance {
+function instance(serverId: string | null, stopPlayback: () => void = () => undefined): HeraldInstance {
   return {
+    stopPlayback,
     serverId: () => serverId,
     listAttention: async function listAttention() {
       return [];
@@ -62,31 +63,33 @@ describe("the shared host registry", () => {
     expect(hosts.find("s1")).toBeNull();
   });
 
-  it("tells subscribers when the roster changes, and the version moves with it", () => {
+  it("tells roster subscribers which host registered or left, and the version moves with it", () => {
     const hosts = createHeraldHosts({});
-    let calls = 0;
-    const unsubscribe = hosts.subscribe(() => {
-      calls += 1;
+    const seen: (string | null)[] = [];
+    const unsubscribe = hosts.subscribeRoster((serverId) => {
+      seen.push(serverId);
     });
-    const start = hosts.version();
+    const start = hosts.rosterVersion();
     const leave = hosts.register(instance("s2"));
-    expect(calls).toBe(1);
-    expect(hosts.version()).toBe(start + 1);
+    expect(seen).toEqual(["s2"]);
+    expect(hosts.rosterVersion()).toBe(start + 1);
     leave();
-    expect(calls).toBe(2);
+    expect(seen).toEqual(["s2", "s2"]);
     // A second cleanup changes nothing, so it says nothing.
     leave();
-    expect(calls).toBe(2);
+    expect(seen).toHaveLength(2);
+    hosts.register(instance(null));
+    expect(seen).toEqual(["s2", "s2", null]);
     unsubscribe();
     hosts.register(instance("s3"));
-    expect(calls).toBe(2);
+    expect(seen).toHaveLength(3);
   });
 
   it("lets a view that mounted before a host's Herald loaded find it once it registers", () => {
     const root = {};
     const view = createHeraldHosts(root);
     let seen: HeraldInstance | null = null;
-    view.subscribe(() => {
+    view.subscribeRoster(() => {
       seen = view.find("s2");
     });
     const late = instance("s2");
@@ -94,20 +97,82 @@ describe("the shared host registry", () => {
     expect(seen).toBe(late);
   });
 
-  it("tells subscribers when the shared mute flag changes, once per change", () => {
+  it("keeps a throwing roster listener from stranding the registration or silencing the others", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const hosts = createHeraldHosts({});
+    let heard = 0;
+    hosts.subscribeRoster(() => {
+      throw new Error("listener bug");
+    });
+    hosts.subscribeRoster(() => {
+      heard += 1;
+    });
+    const mac = instance("s1");
+    const unregister = hosts.register(mac);
+    expect(typeof unregister).toBe("function");
+    expect(hosts.find("s1")).toBe(mac);
+    expect(heard).toBe(1);
+    unregister();
+    expect(hosts.size()).toBe(0);
+    vi.restoreAllMocks();
+  });
+
+  it("tells mute subscribers once per change, and never the roster's", () => {
     const root = {};
     const first = createHeraldHosts(root);
     const second = createHeraldHosts(root);
-    let calls = 0;
-    second.subscribe(() => {
-      calls += 1;
+    let mutes = 0;
+    let roster = 0;
+    second.subscribeMute(() => {
+      mutes += 1;
     });
+    second.subscribeRoster(() => {
+      roster += 1;
+    });
+    const version = first.rosterVersion();
     first.setMuted(true);
     first.setMuted(true);
-    expect(calls).toBe(1);
+    expect(mutes).toBe(1);
     expect(second.isMuted()).toBe(true);
     first.setMuted(false);
-    expect(calls).toBe(2);
+    expect(mutes).toBe(2);
+    expect(roster).toBe(0);
+    expect(first.rosterVersion()).toBe(version);
+  });
+
+  it("stops every registered instance's playback when muted, whichever bundle muted, and keeps them registered", () => {
+    const root = {};
+    const stoppedA = vi.fn();
+    const stoppedB = vi.fn();
+    const hostsA = createHeraldHosts(root);
+    const hostsB = createHeraldHosts(root);
+    hostsA.register(instance("A", stoppedA));
+    hostsB.register(instance("B", stoppedB));
+    hostsA.setMuted(true);
+    expect(stoppedA).toHaveBeenCalledTimes(1);
+    expect(stoppedB).toHaveBeenCalledTimes(1);
+    expect(hostsA.size()).toBe(2);
+    // Unmuting stops nothing, and a repeated mute is not a change.
+    hostsA.setMuted(false);
+    hostsB.setMuted(true);
+    expect(stoppedA).toHaveBeenCalledTimes(2);
+    expect(stoppedB).toHaveBeenCalledTimes(2);
+  });
+
+  it("isolates one instance's failure to stop playback from the others", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const hosts = createHeraldHosts({});
+    const reached = vi.fn();
+    hosts.register(
+      instance("A", () => {
+        throw new Error("audio element gone");
+      }),
+    );
+    hosts.register(instance("B", reached));
+    hosts.setMuted(true);
+    expect(reached).toHaveBeenCalledTimes(1);
+    expect(hosts.isMuted()).toBe(true);
+    vi.restoreAllMocks();
   });
 
   it("shares one mute flag across hosts", () => {
