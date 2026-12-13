@@ -8,7 +8,9 @@
  * given no `navigation`, so it cannot open the agent itself.
  *
  * The count is the screen's own join (`client/waiting.ts`), so the two never
- * disagree, and with both on show they poll once between them.
+ * disagree, and with both on show they poll once between them. It spans every
+ * connected host: the popover names each row's host once there is more than one,
+ * and a pick opens the screen on that exact (host, agent).
  */
 import type { PluginPopoverProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/react-native";
@@ -16,7 +18,7 @@ import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useMemo } from "react";
 import { Pressable, Text, View } from "react-native";
 
-import { lookOf, relativeTime, rowSubtitle, rowTitle, toneColor, withAlpha } from "./rows";
+import { lookOf, relativeTime, rowKey, rowSubtitle, rowTitle, toneColor, withAlpha } from "./rows";
 import { HERALD_SCREEN_ID, heraldScreenInput } from "./screen";
 import { useWaiting, useWaitingNudges } from "./waiting";
 
@@ -24,9 +26,9 @@ function waitingLabel(count: number): string {
   return `${count} ${count === 1 ? "agent" : "agents"} waiting for you`;
 }
 
-export function HeraldSidebarItem({ theme, currentScreen, openScreen, openPopover }: PluginSidebarItemProps) {
-  const waiting = useWaiting();
-  useWaitingNudges();
+export function HeraldSidebarItem({ theme, host, currentScreen, openScreen, openPopover }: PluginSidebarItemProps) {
+  const waiting = useWaiting(host);
+  useWaitingNudges(host);
   const count = waiting.data?.rows.length ?? 0;
 
   const styles = useMemo(() => {
@@ -67,10 +69,12 @@ export function HeraldSidebarItem({ theme, currentScreen, openScreen, openPopove
 }
 
 /** Who is waiting, newest first; a press opens the Herald screen on that agent. */
-function WaitingPopover({ theme, openScreen }: PluginPopoverProps) {
-  const waiting = useWaiting();
+function WaitingPopover({ theme, host, openScreen }: PluginPopoverProps) {
+  const waiting = useWaiting(host);
   const rows = waiting.data?.rows ?? [];
   const workspaceNames = waiting.data?.workspaceNames ?? {};
+  // Which host a row belongs to only matters once there is more than one to tell apart.
+  const showHosts = (waiting.data?.hostCount ?? 1) > 1;
 
   const styles = useMemo(() => {
     const { colors } = theme;
@@ -114,10 +118,10 @@ function WaitingPopover({ theme, openScreen }: PluginPopoverProps) {
         const subtitle = rowSubtitle(row);
         return (
           <Pressable
-            key={row.agentId}
+            key={rowKey(row.serverId, row.agentId)}
             accessibilityRole="button"
-            accessibilityLabel={`${look.label}: ${title}`}
-            onPress={() => openScreen(heraldScreenInput(row.agentId))}
+            accessibilityLabel={`${look.label}: ${title}${showHosts ? ` on ${row.hostLabel}` : ""}`}
+            onPress={() => openScreen(heraldScreenInput(row.agentId, row.serverId))}
             style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
           >
             <Icon name={look.icon} size={14} color={color} />
@@ -126,7 +130,7 @@ function WaitingPopover({ theme, openScreen }: PluginPopoverProps) {
                 {title}
               </Text>
               <Text style={styles.meta} numberOfLines={1}>
-                {subtitle === null ? look.label : `${look.label} · ${subtitle}`}
+                {[showHosts ? row.hostLabel : null, look.label, subtitle].filter((part) => part !== null).join(" · ")}
               </Text>
             </View>
             <Text style={styles.meta}>{relativeTime(row.at)}</Text>

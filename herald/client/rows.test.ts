@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import type { AttentionEntry } from "../shared/herald";
-import { joinRows, rowSubtitle, rowTitle, withAlpha, type FlaggedAgent } from "./rows";
-import { AGENT_PARAM, focusedAgentId, heraldScreenInput, HERALD_SCREEN_ID } from "./screen";
+import { joinRows, rowKey, rowSubtitle, rowTitle, sortRows, withAlpha, workspaceKey, type FlaggedAgent } from "./rows";
+import {
+  AGENT_PARAM,
+  focusedAgentId,
+  focusedServerId,
+  HERALD_SCREEN_ID,
+  heraldScreenInput,
+  HOST_PARAM,
+  isFocused,
+} from "./screen";
+
+const H = { serverId: "s1", label: "Mac" };
 
 function entry(overrides: Partial<AttentionEntry> = {}): AttentionEntry {
   return {
@@ -38,7 +48,7 @@ function flagged(overrides: Partial<FlaggedAgent> = {}): FlaggedAgent {
 
 describe("joinRows", () => {
   it("lists Herald's entry over Paseo's flag for the same agent", () => {
-    const rows = joinRows([entry()], [flagged({ id: "a1" })]);
+    const rows = joinRows([entry()], [flagged({ id: "a1" })], H);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.reason).toBe("question");
     expect(rows[0]?.entry?.eventId).toBe("e1");
@@ -48,6 +58,7 @@ describe("joinRows", () => {
     const rows = joinRows(
       [entry()],
       [flagged({ at: "2026-10-07T11:00:00.000Z", attentionReason: "permission" })],
+      H,
     );
     expect(rows.map((row) => row.agentId)).toEqual(["a2", "a1"]);
     expect(rows[0]?.entry).toBeNull();
@@ -62,12 +73,13 @@ describe("joinRows", () => {
         flagged({ id: "failed", attentionReason: "error" }),
         flagged({ id: "plain", attentionReason: null }),
       ],
+      H,
     );
     expect(rows.map((row) => row.agentId).sort()).toEqual(["asking", "failed", "plain"]);
   });
 
   it("still lists a finished turn Herald does have an entry for", () => {
-    const rows = joinRows([entry({ agentId: "a3", reason: "finished" })], [flagged({ id: "a3" })]);
+    const rows = joinRows([entry({ agentId: "a3", reason: "finished" })], [flagged({ id: "a3" })], H);
     expect(rows.map((row) => row.agentId)).toEqual(["a3"]);
     expect(rows[0]?.entry?.reason).toBe("finished");
   });
@@ -80,26 +92,27 @@ describe("joinRows", () => {
         flagged({ id: "outran", status: "running", attentionReason: "finished" }),
         flagged({ id: "asking", status: "running", attentionReason: "permission" }),
       ],
+      H,
     );
     expect(rows.map((row) => row.agentId)).toEqual(["asking"]);
   });
 
   it("calls a flag with no reason plain attention", () => {
-    expect(joinRows([], [flagged({ attentionReason: null })])[0]?.reason).toBe("attention");
+    expect(joinRows([], [flagged({ attentionReason: null })], H)[0]?.reason).toBe("attention");
   });
 });
 
 describe("row names", () => {
   it("prefers Paseo's current workspace title, then the stored one, then the folder", () => {
-    const [row] = joinRows([entry()], []);
+    const [row] = joinRows([entry()], [], H);
     if (row === undefined) throw new Error("no row");
-    expect(rowTitle(row, { w1: "Live title" })).toBe("Live title");
+    expect(rowTitle(row, { [workspaceKey("s1", "w1")]: "Live title" })).toBe("Live title");
     expect(rowTitle(row, {})).toBe("Stored title");
     expect(rowTitle({ ...row, entry: null }, {})).toBe("app");
   });
 
   it("subtitles with the agent's title, else what it was last asked", () => {
-    const [row] = joinRows([entry({ lastRequest: "Fix the build" })], []);
+    const [row] = joinRows([entry({ lastRequest: "Fix the build" })], [], H);
     if (row === undefined) throw new Error("no row");
     expect(rowSubtitle(row)).toBe("Fix the build");
     expect(rowSubtitle({ ...row, title: "  Release  " })).toBe("Release");
@@ -125,5 +138,72 @@ describe("screen params", () => {
     expect(heraldScreenInput()).toEqual({ screenId: HERALD_SCREEN_ID, params: {} });
     expect(focusedAgentId({})).toBeNull();
     expect(focusedAgentId({ [AGENT_PARAM]: "" })).toBeNull();
+  });
+});
+
+describe("rows across hosts", () => {
+  const other = { serverId: "s2", label: "Build box" };
+
+  it("carries the host id and label on every row", () => {
+    const [mine] = joinRows([entry()], [], H);
+    const [theirs] = joinRows([], [flagged({ attentionReason: "permission" })], other);
+    expect(mine).toMatchObject({ serverId: "s1", hostLabel: "Mac", heraldHost: true });
+    expect(theirs).toMatchObject({ serverId: "s2", hostLabel: "Build box", heraldHost: true });
+    expect(joinRows([], [flagged({ attentionReason: "permission" })], { ...other, heraldHost: false })[0]?.heraldHost).toBe(false);
+  });
+
+  it("keys the same agent id on two hosts apart", () => {
+    expect(rowKey("s1", "a1")).not.toBe(rowKey("s2", "a1"));
+    expect(rowKey("s1", "a1")).toBe(rowKey("s1", "a1"));
+    // A delimiter that cannot occur in an id, so no pair of ids can collide by concatenation.
+    expect(rowKey("s1", "a1")).not.toBe(rowKey("s", "1a1"));
+  });
+
+  it("names a row's workspace by its own host, not another host's workspace of the same id", () => {
+    const [mine] = joinRows([entry()], [], H);
+    const [theirs] = joinRows([entry()], [], other);
+    if (mine === undefined || theirs === undefined) throw new Error("no row");
+    const names = { [workspaceKey("s1", "w1")]: "Mac work", [workspaceKey("s2", "w1")]: "Box work" };
+    expect(rowTitle(mine, names)).toBe("Mac work");
+    expect(rowTitle(theirs, names)).toBe("Box work");
+    expect(rowTitle(theirs, { [workspaceKey("s1", "w1")]: "Mac work" })).toBe("Stored title");
+  });
+
+  it("sorts newest first across hosts, and stably for equal times", () => {
+    const rows = sortRows([
+      ...joinRows([entry({ createdAt: "2026-10-07T09:00:00.000Z" })], [], H),
+      ...joinRows([entry({ createdAt: "2026-10-07T11:00:00.000Z" })], [], other),
+      ...joinRows([entry({ agentId: "a0", createdAt: "2026-10-07T09:00:00.000Z" })], [], other),
+    ]);
+    // 09:00 ties break on the row key, so the order does not depend on which host answered first.
+    expect(rows.map((row) => `${row.serverId}/${row.agentId}`)).toEqual(["s2/a1", "s1/a1", "s2/a0"]);
+  });
+});
+
+describe("screen params across hosts", () => {
+  it("round-trips the focused (host, agent) through the screen input", () => {
+    const input = heraldScreenInput("a1", "s2");
+    expect(input).toEqual({ screenId: HERALD_SCREEN_ID, params: { [AGENT_PARAM]: "a1", [HOST_PARAM]: "s2" } });
+    expect(focusedAgentId(input.params ?? {})).toBe("a1");
+    expect(focusedServerId(input.params ?? {})).toBe("s2");
+  });
+
+  it("focuses only the row on the named host when two hosts share an agent id", () => {
+    const params = heraldScreenInput("a1", "s2").params ?? {};
+    expect(isFocused(params, { serverId: "s2", agentId: "a1" })).toBe(true);
+    expect(isFocused(params, { serverId: "s1", agentId: "a1" })).toBe(false);
+    expect(isFocused(params, { serverId: "s2", agentId: "a9" })).toBe(false);
+  });
+
+  it("still focuses by agent alone for a link saved before the panel spanned hosts", () => {
+    const params = heraldScreenInput("a1").params ?? {};
+    expect(params).toEqual({ [AGENT_PARAM]: "a1" });
+    expect(focusedServerId(params)).toBeNull();
+    expect(isFocused(params, { serverId: "s1", agentId: "a1" })).toBe(true);
+    expect(isFocused({}, { serverId: "s1", agentId: "a1" })).toBe(false);
+  });
+
+  it("writes no host without an agent", () => {
+    expect(heraldScreenInput(null, "s2")).toEqual({ screenId: HERALD_SCREEN_ID, params: {} });
   });
 });

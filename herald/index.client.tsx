@@ -1,6 +1,7 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 
 import { startAnnouncer } from "./client/announcer";
+import { heraldHosts, instanceFor } from "./client/hosts";
 import { HeraldScreen, bindSettingsOpener } from "./client/herald";
 import { HERALD_SCREEN_ID, HERALD_TITLE, heraldScreenInput } from "./client/screen";
 import { HeraldSettingsScreen } from "./client/settings-screen";
@@ -12,6 +13,9 @@ export default function contribute(client: PluginClientContext) {
   // Runs for as long as this client is connected, panel open or not; it is
   // what speaks. Everything below is how the user sees and tunes it.
   const announcer = startAnnouncer(client);
+  // Paseo evaluates this bundle once per connected host; the registry is how the panel, drawn
+  // from one of them, reaches the others (see `client/hosts.ts`).
+  const unregister = heraldHosts.register(instanceFor(client, announcer));
 
   // The screen and the sidebar row share the id the 0.10 sidebar item had, so
   // Settings › Sidebar keeps the row's place and a saved
@@ -60,6 +64,7 @@ export default function contribute(client: PluginClientContext) {
 
   return () => {
     bindSettingsOpener(null);
+    unregister();
     announcer.stop();
   };
 }

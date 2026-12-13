@@ -9,6 +9,14 @@ it. A **Herald** panel in the sidebar lists every agent waiting on you with that
 to open that session, or the speaker beside its title to hear the sentence again. The Herald row in
 the sidebar counts who is waiting; tap the number for a quick list, and pick one to jump to its card.
 
+**With several hosts connected**, the panel lists what is waiting on all of them — the count, the
+quick list and the screen — and names the host on each row. A card opens its agent on the host it
+lives on, and its speaker has *that* host's Herald say it again. Herald has to be installed on a host
+for its summaries to show; a host without it still lists agents Paseo flags (a question, a
+permission, an error), marked as having no summary. A host that cannot be read is named in a banner
+and the rest still list. Needs the app's multi-host API (`useHosts`/`getPaseoClient`); an app
+without it, or a single host, behaves as before.
+
 ![The Herald panel: three finished agents, each headed by its workspace title with a speaker icon
 beside it and how long ago it finished, then what the agent was last asked, its own last line, and
 in italics the sentence Herald wrote about it. Mute here, Test voice, a refresh button and a settings
@@ -73,7 +81,7 @@ Center, or the settings screen itself.
   Accessibility › Spoken Content. For Kokoro, install `kokoro-cli` and run `kokoro setup` once on
   the daemon; Settings checks for the `kokoro` binary first and lists Kokoro voices only once you
   choose it. These are shared by every device connected to the daemon, and each device follows its
-  own switch. *Mute here* in the panel silences just the device you are on until the app restarts.
+  own switch. *Mute here* in the panel silences just the device you are on — every host's announcements at once — until the app restarts.
 - **Summaries** — the model that writes them, the prompt they are written from, whether the helper
   sessions are deleted, and which kinds of event are announced: questions, plan approvals, tool
   permissions, finished turns, errors. A kind that is switched off still appears in the panel,

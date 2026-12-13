@@ -212,3 +212,52 @@ describe("startAnnouncer", () => {
     expect(fake.released()).toBe(1);
   });
 });
+
+describe("watchAgents on a borrowed host client", () => {
+  it("asks for the client afresh each time it opens, so a replaced connection is not reused", async () => {
+    const first = fakePaseo({ failLists: 1 });
+    const second = fakePaseo();
+    const clients = [first.paseo, second.paseo];
+    const stop = watchAgents(() => clients.shift() ?? second.paseo, () => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.lists).toHaveLength(1);
+    // The first open failed; the reopen asks for the current client, which is the second.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(second.lists).toHaveLength(1);
+    stop();
+  });
+
+  it("retries when the host is not online yet, then opens, and stops cleanly", async () => {
+    const fake = fakePaseo();
+    let online = false;
+    const stop = watchAgents(
+      () => {
+        if (!online) throw new Error("Paseo host is disconnected: s2");
+        return fake.paseo;
+      },
+      () => undefined,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.lists).toHaveLength(0);
+    online = true;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fake.lists).toHaveLength(1);
+    stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.released()).toBe(1);
+  });
+
+  it("does not retry after cleanup", async () => {
+    let calls = 0;
+    const stop = watchAgents(
+      () => {
+        calls += 1;
+        throw new Error("down");
+      },
+      () => undefined,
+    );
+    stop();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(calls).toBe(1);
+  });
+});
