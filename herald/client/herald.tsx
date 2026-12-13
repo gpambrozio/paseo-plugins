@@ -19,7 +19,7 @@
  */
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
-import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 
 import { getAnnouncer, isMutedHere, setMutedHere, speechText, type Announcer } from "./announcer";
@@ -61,6 +61,20 @@ export function bindSettingsOpener(open: ((id: string) => void) | null): void {
  */
 function announcerFor(row: Row, mountedHostId: string): Announcer | null {
   return heraldHosts.find(row.serverId)?.announcer() ?? (row.serverId === mountedHostId ? getAnnouncer() : null);
+}
+
+/** Why a row has no summary: Herald's state on its host decides what is worth saying. */
+function noSummaryText(row: Row): string {
+  switch (row.herald) {
+    case "loading":
+      return "Loading the summary…";
+    case "unavailable":
+      return `No summary: Herald on ${row.hostLabel} did not answer.`;
+    case "absent":
+      return `No summary: Herald is not running on ${row.hostLabel}, or is an older version without cross-host summaries.`;
+    case "ok":
+      return "No summary: this happened before Herald was watching this agent.";
+  }
 }
 
 const TEST_SENTENCE = "This is Herald. Your agents will be announced like this.";
@@ -281,9 +295,7 @@ function RowCard({ row, title, focused, props, styles, showHost, canSpeakHere, o
         <View style={{ gap: 2 }}>
           <Text style={styles.headline}>{look.label === "Needs you" ? "Waiting for you." : `${look.label}.`}</Text>
           <Text style={styles.detail}>
-            {row.heraldHost
-              ? "No summary: this happened before Herald was watching this agent."
-              : `No summary: Herald is not running on ${row.hostLabel}.`}
+            {noSummaryText(row)}
           </Text>
         </View>
       ) : (
@@ -311,16 +323,20 @@ export function HeraldScreen(props: PluginScreenProps) {
   useWaitingNudges(props.host);
 
   const rows = waiting.data?.rows ?? null;
+  const loading = waiting.data === undefined || (waiting.data.loading && waiting.data.rows.length === 0);
   const workspaceNames = useMemo(() => waiting.data?.workspaceNames ?? {}, [waiting.data]);
   const error = waiting.error === null ? null : errorText(waiting.error);
   const failures = waiting.data?.failures ?? [];
   const showHosts = (waiting.data?.hostCount ?? 1) > 1;
-  const [muted, setMuted] = useState(isMutedHere());
+  // The one shared flag, so a second mounted screen follows this one's button and the reverse.
+  const muted = useSyncExternalStore(heraldHosts.subscribe, isMutedHere, isMutedHere);
   const [testing, setTesting] = useState(false);
 
   // The agent the popover asked for: scrolled to once per request, when its
   // card has been laid out, and outlined for as long as the param stands.
   // The card is found by (host, agent), not agent alone: ids repeat across hosts.
+  // One card: a legacy link names an agent but no host, and every host's agent of that id would
+  // match it, so the first (newest) is the one both the scroll and the outline take.
   const focusId = focusedAgentId(props.params);
   const focusRow = rows?.find((row) => isFocused(props.params, row));
   const focusKey = focusRow === undefined ? null : rowKey(focusRow.serverId, focusRow.agentId);
@@ -400,9 +416,7 @@ export function HeraldScreen(props: PluginScreenProps) {
   );
 
   const toggleMute = useCallback(() => {
-    const next = !isMutedHere();
-    setMutedHere(next);
-    setMuted(next);
+    setMutedHere(!isMutedHere());
   }, []);
 
   const platform = speechPlatform();
@@ -484,7 +498,7 @@ export function HeraldScreen(props: PluginScreenProps) {
         </View>
       ))}
       <ScrollView ref={scrollRef} contentContainerStyle={styles.list}>
-        {rows === null ? (
+        {rows === null || loading ? (
           <View style={styles.empty}>
             <ActivityIndicator color={props.theme.colors.foregroundMuted} />
           </View>
@@ -502,7 +516,7 @@ export function HeraldScreen(props: PluginScreenProps) {
               key={rowKey(row.serverId, row.agentId)}
               row={row}
               title={rowTitle(row, workspaceNames)}
-              focused={isFocused(props.params, row)}
+              focused={rowKey(row.serverId, row.agentId) === focusKey}
               props={props}
               styles={styles}
               showHost={showHosts}

@@ -101,7 +101,7 @@ afterEach(() => {
 });
 
 describe("watchAgents", () => {
-  it("opens an agents observation with a one-agent snapshot", async () => {
+  it("opens an agents observation with a one-agent snapshot", async function () {
     const fake = fakePaseo();
     const stop = watchAgents(fake.paseo, () => undefined);
     await vi.advanceTimersByTimeAsync(0);
@@ -110,7 +110,7 @@ describe("watchAgents", () => {
     stop();
   });
 
-  it("passes on agent updates and nothing else", async () => {
+  it("passes on agent updates and nothing else", async function () {
     const fake = fakePaseo();
     const seen: unknown[] = [];
     const stop = watchAgents(fake.paseo, (update) => seen.push(update));
@@ -121,7 +121,7 @@ describe("watchAgents", () => {
     stop();
   });
 
-  it("releases the observation on cleanup and hears nothing after", async () => {
+  it("releases the observation on cleanup and hears nothing after", async function () {
     const fake = fakePaseo();
     const seen: unknown[] = [];
     const stop = watchAgents(fake.paseo, (update) => seen.push(update));
@@ -133,7 +133,7 @@ describe("watchAgents", () => {
     expect((fake.lists[0]?.signal as AbortSignal).aborted).toBe(true);
   });
 
-  it("releases an observation that opens after cleanup", async () => {
+  it("releases an observation that opens after cleanup", async function () {
     const fake = fakePaseo();
     const stop = watchAgents(fake.paseo, () => undefined);
     stop();
@@ -141,7 +141,7 @@ describe("watchAgents", () => {
     expect(fake.released()).toBe(1);
   });
 
-  it("reopens an observation Paseo gave up on, with backoff", async () => {
+  it("reopens an observation Paseo gave up on, with backoff", async function () {
     const fake = fakePaseo();
     const seen: unknown[] = [];
     const stop = watchAgents(fake.paseo, (update) => seen.push(update));
@@ -156,7 +156,7 @@ describe("watchAgents", () => {
     stop();
   });
 
-  it("retries a failed open, doubling the wait", async () => {
+  it("retries a failed open, doubling the wait", async function () {
     const fake = fakePaseo({ failLists: 2 });
     const stop = watchAgents(fake.paseo, () => undefined);
     await vi.advanceTimersByTimeAsync(0);
@@ -170,7 +170,7 @@ describe("watchAgents", () => {
     stop();
   });
 
-  it("cancels a pending retry on cleanup", async () => {
+  it("cancels a pending retry on cleanup", async function () {
     const fake = fakePaseo({ failLists: 1 });
     const stop = watchAgents(fake.paseo, () => undefined);
     await vi.advanceTimersByTimeAsync(0);
@@ -194,7 +194,7 @@ describe("startAnnouncer", () => {
     return { client: client as unknown as PluginClientContext, polls };
   }
 
-  it("polls within a second of Paseo flagging an agent, not at the next idle tick", async () => {
+  it("polls within a second of Paseo flagging an agent, not at the next idle tick", async function () {
     const { startAnnouncer } = await import("./announcer");
     const fake = fakePaseo();
     const { client, polls } = fakeClient(fake);
@@ -214,7 +214,7 @@ describe("startAnnouncer", () => {
 });
 
 describe("watchAgents on a borrowed host client", () => {
-  it("asks for the client afresh each time it opens, so a replaced connection is not reused", async () => {
+  it("asks for the client afresh each time it opens, so a replaced connection is not reused", async function () {
     const first = fakePaseo({ failLists: 1 });
     const second = fakePaseo();
     const clients = [first.paseo, second.paseo];
@@ -227,7 +227,7 @@ describe("watchAgents on a borrowed host client", () => {
     stop();
   });
 
-  it("retries when the host is not online yet, then opens, and stops cleanly", async () => {
+  it("retries when the host is not online yet, then opens, and stops cleanly", async function () {
     const fake = fakePaseo();
     let online = false;
     const stop = watchAgents(
@@ -247,7 +247,7 @@ describe("watchAgents on a borrowed host client", () => {
     expect(fake.released()).toBe(1);
   });
 
-  it("does not retry after cleanup", async () => {
+  it("does not retry after cleanup", async function () {
     let calls = 0;
     const stop = watchAgents(
       () => {

@@ -147,9 +147,9 @@ describe("rows across hosts", () => {
   it("carries the host id and label on every row", () => {
     const [mine] = joinRows([entry()], [], H);
     const [theirs] = joinRows([], [flagged({ attentionReason: "permission" })], other);
-    expect(mine).toMatchObject({ serverId: "s1", hostLabel: "Mac", heraldHost: true });
-    expect(theirs).toMatchObject({ serverId: "s2", hostLabel: "Build box", heraldHost: true });
-    expect(joinRows([], [flagged({ attentionReason: "permission" })], { ...other, heraldHost: false })[0]?.heraldHost).toBe(false);
+    expect(mine).toMatchObject({ serverId: "s1", hostLabel: "Mac", herald: "ok" });
+    expect(theirs).toMatchObject({ serverId: "s2", hostLabel: "Build box", herald: "ok" });
+    expect(joinRows([], [flagged({ attentionReason: "permission" })], { ...other, herald: "absent" })[0]?.herald).toBe("absent");
   });
 
   it("keys the same agent id on two hosts apart", () => {

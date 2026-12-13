@@ -8,6 +8,13 @@ import type { PluginTheme } from "@getpaseo/plugin";
 
 import type { AttentionEntry, AttentionReason } from "../shared/herald";
 
+/**
+ * Whether Herald's own entries could be read on a row's host: `ok`; still being asked (`loading`);
+ * the call failed or timed out (`unavailable`), though Herald is there; or no Herald is registered
+ * there at all (`absent` — not installed, or a release without the cross-host registry).
+ */
+export type HeraldState = "ok" | "loading" | "unavailable" | "absent";
+
 /** A row's reason: one of Herald's, or "attention" when only Paseo's flag is known. */
 export type RowReason = AttentionReason | "attention";
 
@@ -16,11 +23,8 @@ export interface Row {
   serverId: string;
   /** That host's display name, for telling rows apart when more than one host is connected. */
   hostLabel: string;
-  /**
-   * Whether Herald answered on that host. False means the row comes from Paseo's flag alone and
-   * there is no Herald there to say it again.
-   */
-  heraldHost: boolean;
+  /** What is known of Herald on that host; see `HeraldState`. */
+  herald: HeraldState;
   agentId: string;
   title: string | null;
   workspaceId: string | null;
@@ -58,8 +62,8 @@ function isCurrent(agent: FlaggedAgent): boolean {
 export interface RowHost {
   serverId: string;
   label: string;
-  /** False when the host's Herald could not be asked (not installed there, or the call failed). */
-  heraldHost?: boolean;
+  /** Defaults to `ok`; anything else means `joinRows` was given no entries to join. */
+  herald?: HeraldState;
 }
 
 /** The unique key of a row, and of anything else addressed by agent: ids repeat across hosts. */
@@ -88,13 +92,13 @@ export function sortRows(rows: Row[]): Row[] {
  * running one — see `Liveness`.
  */
 export function joinRows(entries: AttentionEntry[], flagged: FlaggedAgent[], host: RowHost): Row[] {
-  const heraldHost = host.heraldHost ?? true;
+  const herald = host.herald ?? "ok";
   const byAgent = new Map<string, Row>();
   entries.forEach((entry) => {
     byAgent.set(entry.agentId, {
       serverId: host.serverId,
       hostLabel: host.label,
-      heraldHost,
+      herald,
       agentId: entry.agentId,
       title: entry.agentTitle,
       workspaceId: entry.workspaceId,
@@ -114,7 +118,7 @@ export function joinRows(entries: AttentionEntry[], flagged: FlaggedAgent[], hos
     byAgent.set(agent.id, {
       serverId: host.serverId,
       hostLabel: host.label,
-      heraldHost,
+      herald,
       agentId: agent.id,
       title: agent.title,
       workspaceId: agent.workspaceId,

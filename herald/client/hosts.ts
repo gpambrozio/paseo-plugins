@@ -35,6 +35,9 @@ interface Shared {
   instances: Set<HeraldInstance>;
   /** Muted on this device: one flag for every host's announcer, not one per bundle. */
   muted: boolean;
+  /** Bumped whenever an instance registers or leaves, so a view can tell the roster changed. */
+  version: number;
+  listeners: Set<() => void>;
 }
 
 /** A registered symbol, so every evaluation of the bundle names the same slot. */
@@ -42,8 +45,10 @@ const SLOT = Symbol.for("paseo.herald.hosts.v1");
 
 function sharedOn(root: object): Shared {
   const existing = Reflect.get(root, SLOT) as Shared | undefined;
-  if (existing !== undefined && existing.instances instanceof Set) return existing;
-  const created: Shared = { instances: new Set(), muted: false };
+  if (existing !== undefined && existing.instances instanceof Set && existing.listeners instanceof Set) {
+    return existing;
+  }
+  const created: Shared = { instances: new Set(), muted: false, version: 0, listeners: new Set() };
   Reflect.set(root, SLOT, created);
   return created;
 }
@@ -55,17 +60,29 @@ export interface HeraldHosts {
   find(serverId: string): HeraldInstance | null;
   isMuted(): boolean;
   setMuted(muted: boolean): void;
+  /**
+   * Calls `listener` when the roster of instances or the mute flag changes — what
+   * `useSyncExternalStore` needs, so every mounted view follows the one shared state.
+   */
+  subscribe(listener: () => void): () => void;
+  /** Changes whenever the roster does; a snapshot for `subscribe`, and a key for what depends on it. */
+  version(): number;
   /** How many instances are registered; for tests and diagnostics. */
   size(): number;
 }
 
 export function createHeraldHosts(root: object): HeraldHosts {
   const shared = sharedOn(root);
+  function changed(): void {
+    shared.version += 1;
+    [...shared.listeners].forEach((listener) => listener());
+  }
   return {
     register(instance) {
       shared.instances.add(instance);
+      changed();
       return () => {
-        shared.instances.delete(instance);
+        if (shared.instances.delete(instance)) changed();
       };
     },
     find(serverId) {
@@ -77,8 +94,17 @@ export function createHeraldHosts(root: object): HeraldHosts {
     },
     isMuted: () => shared.muted,
     setMuted(muted) {
+      if (shared.muted === muted) return;
       shared.muted = muted;
+      changed();
     },
+    subscribe(listener) {
+      shared.listeners.add(listener);
+      return () => {
+        shared.listeners.delete(listener);
+      };
+    },
+    version: () => shared.version,
     size: () => shared.instances.size,
   };
 }

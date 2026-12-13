@@ -18,7 +18,9 @@ read before you move.
   more than one is connected, open the agent on the host it lives on, and have that host's Herald
   say it again. A host that cannot be read is named in a banner and does not blank the others; a host
   without Herald lists what Paseo flags, with no summary. With one host, or an app without the
-  multi-host API, nothing changes. *Mute here* now silences every host's announcements on the device.
+  multi-host API, nothing changes. *Mute here* now silences every host's announcements on the device, including what is being
+  said, and a render finishing after the mute no longer speaks. Each host loads on its own, so a slow
+  host never delays another's rows; flagged agents and workspaces past the first page are found.
 
 ## [0.8.0] — 2026-11-30
 

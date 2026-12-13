@@ -75,6 +75,13 @@ function WaitingPopover({ theme, host, openScreen }: PluginPopoverProps) {
   const workspaceNames = waiting.data?.workspaceNames ?? {};
   // Which host a row belongs to only matters once there is more than one to tell apart.
   const showHosts = (waiting.data?.hostCount ?? 1) > 1;
+  // An empty list means nothing waits only once every host has answered.
+  const emptyText =
+    waiting.error !== null
+      ? `Could not load: ${waiting.error.message}`
+      : waiting.data === undefined || waiting.data.loading
+        ? "Loading…"
+        : "Nothing needs you right now.";
 
   const styles = useMemo(() => {
     const { colors } = theme;
@@ -110,7 +117,12 @@ function WaitingPopover({ theme, host, openScreen }: PluginPopoverProps) {
   return (
     <View style={{ gap: 2 }}>
       <Text style={styles.heading}>{rows.length === 0 ? "Herald" : waitingLabel(rows.length)}</Text>
-      {rows.length === 0 ? <Text style={styles.empty}>Nothing needs you right now.</Text> : null}
+      {rows.length === 0 ? <Text style={styles.empty}>{emptyText}</Text> : null}
+      {waiting.data?.failures.map((failure) => (
+        <Text key={failure.serverId} style={styles.empty}>
+          Could not read {failure.label}.
+        </Text>
+      ))}
       {rows.map((row) => {
         const look = lookOf(row.reason);
         const color = toneColor(theme, look.tone);

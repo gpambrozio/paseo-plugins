@@ -9,10 +9,15 @@
  * Herald's entries. Without `useHosts`/`getPaseoClient` (an app that predates them) or with one
  * host, that is exactly the single-host list this file always loaded.
  *
+ * One set of queries per host — flags, workspace titles, Herald's entries — each polled and
+ * failing on its own, so a slow host or a stalled optional call delays only itself: the flags list
+ * the moment Paseo answers, the summaries join in when theirs arrive (`client/aggregate.ts`).
+ *
  * Async **function expressions**, never async arrows, and no closure in a
  * `for…of` body: the app `eval`s the client bundle, and Hermes's eval compiler
  * on iOS and Android gets both wrong.
  */
+import * as pluginClient from "@getpaseo/plugin/client";
 import {
   getPaseoClient,
   usePaseo,
@@ -20,12 +25,20 @@ import {
   type PluginClientContext,
   type PluginHostSummary,
 } from "@getpaseo/plugin/client";
-import * as pluginClient from "@getpaseo/plugin/client";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useSyncExternalStore } from "react";
 
 import { listAttention, type AttentionEntry } from "../shared/herald";
-import { loadWaiting, remoteHostKeys, splitHostKey, type HostSource, type Waiting } from "./aggregate";
+import {
+  combineWaiting,
+  fetchAllPages,
+  remoteHostKeys,
+  splitHostKey,
+  withTimeout,
+  type HostState,
+  type Settled,
+  type Waiting,
+} from "./aggregate";
 import { watchAgents } from "./agents";
 import { heraldHosts, noteServerId } from "./hosts";
 import type { FlaggedAgent } from "./rows";
@@ -41,44 +54,33 @@ export interface CurrentHost {
   label: string;
 }
 
-const WAITING_QUERY_KEY = ["herald", "waiting"] as const;
+const WAITING_ROOT = ["herald", "waiting"] as const;
 
 const IDLE_REFRESH_MS = 10_000;
 const BUSY_REFRESH_MS = 2_500;
+const WORKSPACE_REFRESH_MS = 30_000;
 const NUDGE_DEBOUNCE_MS = 400;
+/** Herald's entries are optional, so a host that does not answer them promptly lists without. */
+const ATTENTION_TIMEOUT_MS = 8_000;
 
-const NO_HOSTS: readonly PluginHostSummary[] = [];
+const EMPTY_HOSTS: readonly PluginHostSummary[] = [];
+
+function noHosts(): readonly PluginHostSummary[] {
+  return EMPTY_HOSTS;
+}
 
 /**
- * The app's connected hosts, or none where the app has no host API. Whether the hook exists does
- * not change while a bundle runs, so calling it conditionally still calls the same hooks in the
- * same order on every render.
+ * The app's connected hosts, resolved once when the bundle loads: `useHosts` where the app injects
+ * it, a constant none where it does not. What the app injects is fixed for one evaluation of the
+ * bundle, so this is the same hook on every render and is called unconditionally.
  */
-function useConnectedHosts(): readonly PluginHostSummary[] {
-  const hook = (pluginClient as { useHosts?: () => readonly PluginHostSummary[] }).useHosts;
-  return typeof hook === "function" ? hook() : NO_HOSTS;
-}
+const useConnectedHosts: () => readonly PluginHostSummary[] =
+  typeof pluginClient.useHosts === "function" ? pluginClient.useHosts : noHosts;
 
 /** Whether the app can hand out another host's client at all. */
-function canBorrowHosts(): boolean {
-  return typeof (pluginClient as { getPaseoClient?: unknown }).getPaseoClient === "function";
-}
+const CAN_BORROW_HOSTS = typeof pluginClient.getPaseoClient === "function";
 
-/**
- * The last list loaded for each host set, so a remount — the screen is unmounted whenever the
- * user opens an agent from it — repaints before the first load answers.
- *
- * Workspace names come from the host API, not `useWorkspace`: the SDK's state
- * hooks are for workspace and agent panels and throw in a screen or a sidebar
- * item ("Plugin state hooks must run inside a workspace panel").
- */
-const cachedWaiting = new Map<string, Waiting>();
-
-function hasPending(waiting: Waiting | undefined): boolean {
-  return waiting?.rows.some((row) => row.entry?.summary.status === "pending") ?? false;
-}
-
-function toFlagged(entries: Awaited<ReturnType<Paseo["agents"]["list"]>>["entries"]): FlaggedAgent[] {
+function toFlagged(entries: { agent: FlaggedSnapshot }[]): FlaggedAgent[] {
   return entries.map((item) => ({
     id: item.agent.id,
     title: item.agent.title ?? null,
@@ -90,29 +92,39 @@ function toFlagged(entries: Awaited<ReturnType<Paseo["agents"]["list"]>>["entrie
   }));
 }
 
-/** Paseo's two lists on one host, through whichever client `api` hands out. */
-function paseoSource(
-  serverId: string,
-  label: string,
-  api: () => Paseo,
-  attention: (() => Promise<AttentionEntry[]>) | null,
-): HostSource {
-  return {
-    serverId,
-    label,
-    listAttention: attention,
-    listFlagged: async function listFlagged() {
-      const flagged = await api().agents.list({ filter: { requiresAttention: true }, page: { limit: 100 } });
-      return toFlagged(flagged.entries);
-    },
-    listWorkspaces: async function listWorkspaces() {
-      const workspaces = await api().workspaces.list({ page: { limit: 200 } });
-      return workspaces.entries.map((workspace) => ({
-        id: workspace.id,
-        title: workspace.title ?? workspace.name,
-      }));
-    },
-  };
+type FlaggedSnapshot = Awaited<ReturnType<Paseo["agents"]["list"]>>["entries"][number]["agent"];
+
+/** One host as the queries see it. */
+interface Target {
+  serverId: string;
+  label: string;
+  /** The client for this host, asked for afresh on every call; throws when it is not online. */
+  api: () => Paseo;
+  /** Herald's entries there, or null when no Herald is known to run there. */
+  attention: () => Promise<AttentionEntry[] | null>;
+}
+
+interface QueryResultLike<T> {
+  data: T | undefined;
+  status: "pending" | "error" | "success";
+  error: unknown;
+}
+
+/** What a query has so far. Data from an earlier success outlives a later failed refresh. */
+function settle<T>(result: QueryResultLike<T>): Settled<T> {
+  if (result.data !== undefined) return { status: "success", data: result.data };
+  if (result.status === "error") {
+    return { status: "error", message: result.error instanceof Error ? result.error.message : String(result.error) };
+  }
+  return { status: "pending" };
+}
+
+export interface WaitingState {
+  /** Undefined until some host has answered. */
+  data: Waiting | undefined;
+  /** Set only when every host failed. */
+  error: Error | null;
+  refetch: () => void;
 }
 
 /**
@@ -123,55 +135,103 @@ function paseoSource(
  * Every online host is read, the mounted one through the hooks and the rest through
  * `getPaseoClient`. A host that cannot be read is reported in `failures` and the others still list.
  */
-export function useWaiting(host: CurrentHost) {
+export function useWaiting(host: CurrentHost): WaitingState {
   const paseo = usePaseo();
   const list = useRpc(listAttention);
+  const queryClient = useQueryClient();
   const connected = useConnectedHosts();
-  const remotes = canBorrowHosts() ? remoteHostKeys(connected, host.id) : [];
+  // Rereads Herald's entries when a host's Herald registers or leaves.
+  const roster = useSyncExternalStore(heraldHosts.subscribe, heraldHosts.version, heraldHosts.version);
   // The app's own word for which host this bundle serves, for `client/hosts.ts`.
   useEffect(() => {
     noteServerId(host.id);
   }, [host.id]);
-  const queryKey = [...WAITING_QUERY_KEY, host.id, ...remotes];
-  const cacheKey = queryKey.join("\u0001");
-  const cached = cachedWaiting.get(cacheKey);
-  return useQuery({
-    queryKey,
-    queryFn: async function loadWaitingList(): Promise<Waiting> {
-      const sources: HostSource[] = [
-        paseoSource(
-          host.id,
-          host.label,
-          () => paseo,
-          async function listHere() {
-            return (await list({})).entries;
-          },
-        ),
-        ...remotes.map((key) => {
-          const remote = splitHostKey(key);
-          const instance = heraldHosts.find(remote.serverId);
-          return paseoSource(
-            remote.serverId,
-            remote.label,
-            () => getPaseoClient(remote.serverId),
-            instance === null ? null : () => instance.listAttention(),
-          );
-        }),
-      ];
-      const waiting = await loadWaiting(sources);
-      cachedWaiting.set(cacheKey, waiting);
-      return waiting;
+
+  const remotes = CAN_BORROW_HOSTS ? remoteHostKeys(connected, host.id).map(splitHostKey) : [];
+  const targets: Target[] = [
+    {
+      serverId: host.id,
+      label: host.label,
+      api: () => paseo,
+      attention: async function listHere() {
+        return (await withTimeout(list({}), ATTENTION_TIMEOUT_MS, "Herald")).entries;
+      },
     },
-    refetchInterval: (query) => (hasPending(query.state.data) ? BUSY_REFRESH_MS : IDLE_REFRESH_MS),
-    ...(cached === undefined ? {} : { placeholderData: cached }),
+    ...remotes.map(
+      (remote): Target => ({
+        serverId: remote.serverId,
+        label: remote.label,
+        api: () => getPaseoClient(remote.serverId),
+        attention: async function listThere() {
+          const instance = heraldHosts.find(remote.serverId);
+          if (instance === null) return null;
+          return withTimeout(instance.listAttention(), ATTENTION_TIMEOUT_MS, "Herald");
+        },
+      }),
+    ),
+  ];
+
+  const results = useQueries({
+    queries: targets.flatMap((target) => [
+      {
+        queryKey: [...WAITING_ROOT, "flags", target.serverId],
+        queryFn: async function loadFlags(): Promise<FlaggedAgent[]> {
+          const api = target.api();
+          const entries = await fetchAllPages(async function page(cursor) {
+            return api.agents.list({
+              filter: { requiresAttention: true },
+              page: { limit: 100, ...(cursor === undefined ? {} : { cursor }) },
+            });
+          });
+          return toFlagged(entries);
+        },
+        refetchInterval: IDLE_REFRESH_MS,
+        retry: 1,
+      },
+      {
+        queryKey: [...WAITING_ROOT, "workspaces", target.serverId],
+        queryFn: async function loadWorkspaces(): Promise<{ id: string; title: string }[]> {
+          const api = target.api();
+          const entries = await fetchAllPages(async function page(cursor) {
+            return api.workspaces.list({ page: { limit: 200, ...(cursor === undefined ? {} : { cursor }) } });
+          });
+          return entries.map((workspace) => ({ id: workspace.id, title: workspace.title ?? workspace.name }));
+        },
+        refetchInterval: WORKSPACE_REFRESH_MS,
+        retry: 1,
+      },
+      {
+        queryKey: [...WAITING_ROOT, "attention", target.serverId, roster],
+        queryFn: target.attention,
+        // Keeps the entries on screen while a roster change reloads them.
+        placeholderData: (previous: AttentionEntry[] | null | undefined) => previous,
+        refetchInterval: (query: { state: { data: AttentionEntry[] | null | undefined } }) =>
+          query.state.data?.some((entry) => entry.summary.status === "pending") ? BUSY_REFRESH_MS : IDLE_REFRESH_MS,
+        retry: false,
+      },
+    ]),
   });
+
+  const states: HostState[] = targets.map((target, index) => ({
+    serverId: target.serverId,
+    label: target.label,
+    flags: settle(results[index * 3] as QueryResultLike<FlaggedAgent[]>),
+    workspaces: settle(results[index * 3 + 1] as QueryResultLike<{ id: string; title: string }[]>),
+    attention: settle(results[index * 3 + 2] as QueryResultLike<AttentionEntry[] | null>),
+  }));
+  const { waiting, error } = combineWaiting(states);
+  return {
+    data: waiting ?? undefined,
+    error: error === null ? null : new Error(error),
+    refetch: () => void queryClient.invalidateQueries({ queryKey: WAITING_ROOT }),
+  };
 }
 
 /**
- * Loads the list again within a moment of Paseo reporting any agent change on any online host,
- * so a new arrival does not wait for the poll. Opens an agents observation per host —
- * see `client/agents.ts` — and releases them all on unmount, and again whenever the set of hosts
- * changes.
+ * Loads a host's list again within a moment of Paseo reporting any agent change on it, so a new
+ * arrival does not wait for the poll. Opens an agents observation per online host — see
+ * `client/agents.ts` — and releases them all on unmount, and again whenever the set of hosts
+ * changes. A host's change refreshes that host's queries only.
  *
  * Kept apart from `useWaiting` so the popover, which lives only while it is
  * open under a row that already listens, does not open a second one.
@@ -180,29 +240,33 @@ export function useWaitingNudges(host: CurrentHost): void {
   const paseo = usePaseo();
   const queryClient = useQueryClient();
   const connected = useConnectedHosts();
-  const remotes = canBorrowHosts() ? remoteHostKeys(connected, host.id) : [];
-  const remoteKey = remotes.join("\u0001");
+  const remoteKey = (CAN_BORROW_HOSTS ? remoteHostKeys(connected, host.id) : []).join("\u0001");
+  const hostId = host.id;
   useEffect(() => {
-    let debounce: ReturnType<typeof setTimeout> | null = null;
-    function nudge(): void {
-      if (debounce !== null) clearTimeout(debounce);
-      debounce = setTimeout(() => {
-        debounce = null;
-        // `cancelRefetch: false` joins a load already in flight — the screen
-        // and the sidebar row both listen — rather than restarting it.
-        void queryClient.invalidateQueries({ queryKey: WAITING_QUERY_KEY }, { cancelRefetch: false });
-      }, NUDGE_DEBOUNCE_MS);
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    function nudge(serverId: string): void {
+      const pending = timers.get(serverId);
+      if (pending !== undefined) clearTimeout(pending);
+      timers.set(
+        serverId,
+        setTimeout(() => {
+          timers.delete(serverId);
+          // `cancelRefetch: false` joins a load already in flight — the screen
+          // and the sidebar row both listen — rather than restarting it.
+          void queryClient.invalidateQueries({ queryKey: [...WAITING_ROOT, "flags", serverId] }, { cancelRefetch: false });
+          void queryClient.invalidateQueries({ queryKey: [...WAITING_ROOT, "attention", serverId] }, { cancelRefetch: false });
+        }, NUDGE_DEBOUNCE_MS),
+      );
     }
+    const remoteIds = (remoteKey === "" ? [] : remoteKey.split("\u0001")).map((key) => splitHostKey(key).serverId);
     const unwatchers = [
-      watchAgents(paseo, nudge),
-      ...(remoteKey === "" ? [] : remoteKey.split("\u0001")).map((key) => {
-        const { serverId } = splitHostKey(key);
-        return watchAgents(() => getPaseoClient(serverId), nudge);
-      }),
+      watchAgents(paseo, () => nudge(hostId)),
+      ...remoteIds.map((serverId) => watchAgents(() => getPaseoClient(serverId), () => nudge(serverId))),
     ];
     return () => {
-      if (debounce !== null) clearTimeout(debounce);
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
       unwatchers.forEach((unwatch) => unwatch());
     };
-  }, [paseo, queryClient, remoteKey]);
+  }, [paseo, queryClient, hostId, remoteKey]);
 }
