@@ -7,6 +7,19 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-herald` and tagged here, so a version is something to install and a line to
 read before you move.
 
+## [0.9.0] — 2026-12-13
+
+### Changed
+
+- **The panel lists what is waiting on every connected host, not only the one the app is showing.**
+  Herald speaks for each connected host, but the sidebar count, its quick list and the screen used to
+  read just one, so another host's announcement was spoken and then missing from the panel. The count,
+  the list and the screen now cover all online hosts, newest first, name the host on each row when
+  more than one is connected, open the agent on the host it lives on, and have that host's Herald
+  say it again. A host that cannot be read is named in a banner and does not blank the others; a host
+  without Herald lists what Paseo flags, with no summary. With one host, or an app without the
+  multi-host API, nothing changes. *Mute here* now silences every host's announcements on the device.
+
 ## [0.8.0] — 2026-11-30
 
 ### Added

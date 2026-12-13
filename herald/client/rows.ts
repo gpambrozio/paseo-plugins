@@ -12,6 +12,15 @@ import type { AttentionEntry, AttentionReason } from "../shared/herald";
 export type RowReason = AttentionReason | "attention";
 
 export interface Row {
+  /** The host the agent lives on: `PluginHostSummary.serverId`. An agent id is only unique per host. */
+  serverId: string;
+  /** That host's display name, for telling rows apart when more than one host is connected. */
+  hostLabel: string;
+  /**
+   * Whether Herald answered on that host. False means the row comes from Paseo's flag alone and
+   * there is no Herald there to say it again.
+   */
+  heraldHost: boolean;
   agentId: string;
   title: string | null;
   workspaceId: string | null;
@@ -45,6 +54,31 @@ function isCurrent(agent: FlaggedAgent): boolean {
   return agent.status !== "closed";
 }
 
+/** A host a row belongs to. */
+export interface RowHost {
+  serverId: string;
+  label: string;
+  /** False when the host's Herald could not be asked (not installed there, or the call failed). */
+  heraldHost?: boolean;
+}
+
+/** The unique key of a row, and of anything else addressed by agent: ids repeat across hosts. */
+export function rowKey(serverId: string, agentId: string): string {
+  return `${serverId}\u0000${agentId}`;
+}
+
+/** Key for a workspace's title; workspace ids repeat across hosts the same way. */
+export function workspaceKey(serverId: string, workspaceId: string): string {
+  return `${serverId}\u0000${workspaceId}`;
+}
+
+/** Newest first, then by key, so equal times still order the same way on every load. */
+export function sortRows(rows: Row[]): Row[] {
+  return [...rows].sort(
+    (a, b) => b.at.localeCompare(a.at) || rowKey(a.serverId, a.agentId).localeCompare(rowKey(b.serverId, b.agentId)),
+  );
+}
+
 /**
  * Herald's entries win over Paseo's flags for the same agent, since they carry
  * the reason and the sentence. A Paseo flag Herald has no entry for gets a row
@@ -53,10 +87,14 @@ function isCurrent(agent: FlaggedAgent): boolean {
  * the daemon, which knows each entry's agent without having to enumerate every
  * running one — see `Liveness`.
  */
-export function joinRows(entries: AttentionEntry[], flagged: FlaggedAgent[]): Row[] {
+export function joinRows(entries: AttentionEntry[], flagged: FlaggedAgent[], host: RowHost): Row[] {
+  const heraldHost = host.heraldHost ?? true;
   const byAgent = new Map<string, Row>();
   entries.forEach((entry) => {
     byAgent.set(entry.agentId, {
+      serverId: host.serverId,
+      hostLabel: host.label,
+      heraldHost,
       agentId: entry.agentId,
       title: entry.agentTitle,
       workspaceId: entry.workspaceId,
@@ -74,6 +112,9 @@ export function joinRows(entries: AttentionEntry[], flagged: FlaggedAgent[]): Ro
     // keeps its row.
     if (agent.attentionReason === "finished") return;
     byAgent.set(agent.id, {
+      serverId: host.serverId,
+      hostLabel: host.label,
+      heraldHost,
       agentId: agent.id,
       title: agent.title,
       workspaceId: agent.workspaceId,
@@ -83,7 +124,7 @@ export function joinRows(entries: AttentionEntry[], flagged: FlaggedAgent[]): Ro
       entry: null,
     });
   });
-  return [...byAgent.values()].sort((a, b) => b.at.localeCompare(a.at));
+  return sortRows([...byAgent.values()]);
 }
 
 function basename(path: string): string {
@@ -92,12 +133,13 @@ function basename(path: string): string {
 }
 
 /**
- * Agents are usually untitled; the workspace names the work. Paseo's current
+ * Agents are usually untitled; the workspace names the work. `workspaceNames` is keyed by
+ * `workspaceKey`, not the bare id. Paseo's current
  * workspace title first, then the one Herald stored with the entry, then the
  * folder.
  */
 export function rowTitle(row: Row, workspaceNames: Record<string, string>): string {
-  const live = row.workspaceId === null ? undefined : workspaceNames[row.workspaceId];
+  const live = row.workspaceId === null ? undefined : workspaceNames[workspaceKey(row.serverId, row.workspaceId)];
   return live ?? row.entry?.workspaceTitle ?? basename(row.cwd);
 }
 

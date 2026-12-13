@@ -36,9 +36,11 @@ compile time. This file covers only what is specific to `herald`.
 | `client/kokoro-voices.ts`    | Deferred Kokoro voice loading and error state for Settings so visiting on another engine never invokes `kokoro`. |
 | `client/herald.tsx`          | The screen: the waiting list as cards, focused on the `agent` param when given.         |
 | `client/sidebar.tsx`         | The sidebar row with its waiting count, and the popover the count opens.                |
-| `client/waiting.ts`          | The one query the screen, the row and the popover all read, and its agent-stream nudge. |
+| `client/waiting.ts`          | The one query the screen, the row and the popover all read, over every online host, and its agent-stream nudges. |
+| `client/aggregate.ts`        | Pure: loads each host's lists side by side, merges them, survives one host failing.      |
+| `client/hosts.ts`            | The registry of every host's Herald instance on `globalThis`, how a bundle learns its own server id, the shared mute flag. |
 | `client/rows.ts`             | Pure: Paseo's attention list joined with Herald's entries, and how a row is named.      |
-| `client/screen.ts`           | Pure: the screen id the sidebar item shares, and the `agent` param.                    |
+| `client/screen.ts`           | Pure: the screen id the sidebar item shares, and the `agent` and `host` params.        |
 | `client/agents.ts`           | Keeps an agents observation open so Paseo's agent stream reaches the announcer and the list. |
 | `client/settings-screen.tsx` | Settings › Plugins › Herald: speech (host document) and summaries (daemon RPCs).       |
 | `client/option-picker.tsx`   | A settings row opening a searchable, scrolling list, for choices too long for a select. |
@@ -453,6 +455,52 @@ row's `trailing` slot, which the host draws beside the row's pressable, and it o
 opens the screen with `params: { agent }`, and the screen scrolls that card into view once — when
 the card has laid out — and outlines it for as long as the param stands. A param rather than state,
 so a reload and back/forward keep it.
+
+## The panel spans every connected host
+
+Paseo evaluates the plugin's client bundle once per connected host that has it installed, each in its
+own module scope but the same JS runtime. Every `contribute(client)` therefore starts an announcer
+that speaks for *its* host, while a mounted component sees only the host the app is showing —
+`usePaseo()` and `useRpc()` follow it. Before Herald 0.9.0 that meant remote announcements were spoken and the
+badge and screen stayed empty. Now the list is read from all of them, and four facts hold it up:
+
+- **Which hosts.** `useHosts()` lists the app's hosts with a `status`; the others that are `online`
+  are read through `getPaseoClient(serverId)` for Paseo's own flags and workspaces, acquired inside
+  the query function, never held, because a borrowed client is released when its connection is
+  replaced. The mounted host is read through the hooks as always, so one host — or an app with no
+  `useHosts`/`getPaseoClient`, which `waiting.ts` feature-detects through the namespace import — is
+  the single-host list unchanged. `requirements.paseo` did not move: both are in the 0.16.0 SDK the plugin is pinned to.
+- **Herald's entries on another host** are daemon-side and reachable only through that host's own
+  bundle (`client.rpc` is bound per bundle; `useRpc` follows the shown host). So each `contribute`
+  registers a `HeraldInstance` in `client/hosts.ts` — a slot on `globalThis` under `Symbol.for`, the
+  same trick as `firstmate/client/draft.ts`, since the bundles share a runtime but not a module scope —
+  and the cleanup unregisters exactly that instance, so a reload leaves no stale one. A bundle learns
+  its server id from `paseo.agents.ref(id).address.serverId` (local, no request; null until the
+  connection has said who it is, so it is read lazily), and a mounted component reports the app's own
+  `host.id`, which outranks it. A host with no registered instance — Herald not installed there, or an
+  older Herald without this registry — lists from Paseo's flags alone, its rows marked `heraldHost:
+  false`, with no speaker.
+- **Identity is `(serverId, agentId)`.** Agent and workspace ids are only unique per host: rows are
+  keyed with `rowKey`, workspace titles with `workspaceKey`, and the screen's focus param is a pair
+  (`agent` and `host`; a link saved without `host` still matches by agent). Opening an agent passes
+  `serverId` to `navigation.openAgent`; replaying one goes to that host's announcer, so its voice,
+  settings and renderer are the ones used. The mute flag is the one thing shared across hosts: it
+  lives in the registry, not a module variable, or the screen's mute button would silence only the
+  bundle it is drawn from.
+- **A host that fails does not blank the rest.** `loadWaiting` (`client/aggregate.ts`) loads each host
+  on its own; a failing host lands in `failures` and the screen names it in a banner. Only when every
+  host failed does the query reject, so a lone host shows the error it always did. Herald's own RPC
+  failing on a host that Paseo answers for is softer still: that host's rows list without summaries.
+
+The nudges open one agents observation per online host (`useWaitingNudges`) and release them all
+when the set of hosts changes or the component unmounts. A remote watch takes a *getter* for its
+client (`watchAgents(() => getPaseoClient(id), …)`) and asks again at each reopen. Row labels name
+the host only when more than one was read (`Waiting.hostCount`).
+
+**By hand, with two hosts:** have an agent on each wait on you; the sidebar count is both, the popover
+and screen name each host, a card on the other host opens that host's agent, and its speaker speaks
+(the daemon voice of *that* host). Disconnect one host: the other still lists and the screen shows a
+banner for the lost one, or just drops it once the app reports it offline.
 
 ## The SDK's state hooks do not work in a screen
 

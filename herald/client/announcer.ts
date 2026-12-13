@@ -18,6 +18,7 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { listAttention, renderSpeech, type AttentionEntry } from "../shared/herald";
 import { DEFAULT_SPEECH, speechSettings, type SpeechSettings } from "../shared/settings";
 import { watchAgents } from "./agents";
+import { heraldHosts } from "./hosts";
 import {
   canPlayAudio,
   canSpeak,
@@ -44,18 +45,18 @@ export function mirrorSettings(values: SpeechSettings): void {
 }
 
 /**
- * Muted on this device only. Module scope so it survives navigating away and
- * back, and nothing more: the settings document is shared by every client of
- * the daemon, which is the wrong place for "not right now, not here".
+ * Muted on this device only, and for every host's announcer at once: the flag lives in the
+ * registry every evaluation of the bundle shares (`client/hosts.ts`), because the panel's mute
+ * button is drawn from one host's bundle while each connected host has an announcer of its own.
+ * Not in the settings document, which every client of the daemon shares — the wrong place for
+ * "not right now, not here". It survives navigating away and back, and nothing more.
  */
-let mutedHere = false;
-
 export function isMutedHere(): boolean {
-  return mutedHere;
+  return heraldHosts.isMuted();
 }
 
 export function setMutedHere(muted: boolean): void {
-  mutedHere = muted;
+  heraldHosts.setMuted(muted);
 }
 
 /** What is said for an entry, or null when there is nothing to say yet or ever. */
@@ -134,7 +135,7 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
    * and a control that simply did nothing would have no way to explain itself.
    */
   function blockedMessage(settings: SpeechSettings): string | null {
-    if (mutedHere) return "Herald is muted on this device. Unmute it from the Herald panel.";
+    if (isMutedHere()) return "Herald is muted on this device. Unmute it from the Herald panel.";
     if (!settings.enabled) return "Announcements are off in Settings › Plugins › Herald.";
     switch (speechPlatform()) {
       case "desktop":
