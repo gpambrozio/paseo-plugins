@@ -29,6 +29,12 @@ export interface HeraldInstance {
   listAttention(): Promise<AttentionEntry[]>;
   /** The announcer speaking for that host. */
   announcer(): Announcer;
+  /**
+   * Stops whatever this bundle is playing right now — its own audio element and the renderer's Web
+   * Speech — without ending the announcer, which keeps announcing. Each bundle owns its own audio
+   * element, so a mute has to reach every one of them.
+   */
+  stopPlayback(): void;
 }
 
 interface Shared {
@@ -36,19 +42,34 @@ interface Shared {
   /** Muted on this device: one flag for every host's announcer, not one per bundle. */
   muted: boolean;
   /** Bumped whenever an instance registers or leaves, so a view can tell the roster changed. */
-  version: number;
-  listeners: Set<() => void>;
+  rosterVersion: number;
+  rosterListeners: Set<RosterListener>;
+  muteListeners: Set<() => void>;
 }
+
+/** Told which host's instance registered or left; null when that instance does not know its host yet. */
+export type RosterListener = (serverId: string | null) => void;
 
 /** A registered symbol, so every evaluation of the bundle names the same slot. */
 const SLOT = Symbol.for("paseo.herald.hosts.v1");
 
 function sharedOn(root: object): Shared {
   const existing = Reflect.get(root, SLOT) as Shared | undefined;
-  if (existing !== undefined && existing.instances instanceof Set && existing.listeners instanceof Set) {
+  if (
+    existing !== undefined &&
+    existing.instances instanceof Set &&
+    existing.rosterListeners instanceof Set &&
+    existing.muteListeners instanceof Set
+  ) {
     return existing;
   }
-  const created: Shared = { instances: new Set(), muted: false, version: 0, listeners: new Set() };
+  const created: Shared = {
+    instances: new Set(),
+    muted: false,
+    rosterVersion: 0,
+    rosterListeners: new Set(),
+    muteListeners: new Set(),
+  };
   Reflect.set(root, SLOT, created);
   return created;
 }
@@ -61,28 +82,43 @@ export interface HeraldHosts {
   isMuted(): boolean;
   setMuted(muted: boolean): void;
   /**
-   * Calls `listener` when the roster of instances or the mute flag changes — what
-   * `useSyncExternalStore` needs, so every mounted view follows the one shared state.
+   * Calls `listener` with the host whose Herald registered or left. Mute changes are not roster
+   * changes and never reach it: a roster change re-asks one host's Herald, a mute re-asks no one.
    */
-  subscribe(listener: () => void): () => void;
-  /** Changes whenever the roster does; a snapshot for `subscribe`, and a key for what depends on it. */
-  version(): number;
+  subscribeRoster(listener: RosterListener): () => void;
+  /** Changes whenever the roster does; the snapshot for `subscribeRoster`. */
+  rosterVersion(): number;
+  /** Calls `listener` when the shared mute flag changes. */
+  subscribeMute(listener: () => void): () => void;
   /** How many instances are registered; for tests and diagnostics. */
   size(): number;
 }
 
 export function createHeraldHosts(root: object): HeraldHosts {
   const shared = sharedOn(root);
-  function changed(): void {
-    shared.version += 1;
-    [...shared.listeners].forEach((listener) => listener());
+  /** One throwing listener must neither strand a registration nor silence the listeners after it. */
+  function rosterChanged(instance: HeraldInstance): void {
+    shared.rosterVersion += 1;
+    let serverId: string | null = null;
+    try {
+      serverId = instance.serverId();
+    } catch {
+      serverId = null;
+    }
+    [...shared.rosterListeners].forEach((listener) => {
+      try {
+        listener(serverId);
+      } catch (error) {
+        console.warn("[herald] a roster listener threw", error);
+      }
+    });
   }
   return {
     register(instance) {
       shared.instances.add(instance);
-      changed();
+      rosterChanged(instance);
       return () => {
-        if (shared.instances.delete(instance)) changed();
+        if (shared.instances.delete(instance)) rosterChanged(instance);
       };
     },
     find(serverId) {
@@ -96,15 +132,37 @@ export function createHeraldHosts(root: object): HeraldHosts {
     setMuted(muted) {
       if (shared.muted === muted) return;
       shared.muted = muted;
-      changed();
+      // Muting silences what is being said, in every participating bundle, not just this one.
+      if (muted) {
+        [...shared.instances].forEach((instance) => {
+          try {
+            instance.stopPlayback();
+          } catch (error) {
+            console.warn("[herald] could not stop a host's playback", error);
+          }
+        });
+      }
+      [...shared.muteListeners].forEach((listener) => {
+        try {
+          listener();
+        } catch (error) {
+          console.warn("[herald] a mute listener threw", error);
+        }
+      });
     },
-    subscribe(listener) {
-      shared.listeners.add(listener);
+    subscribeRoster(listener) {
+      shared.rosterListeners.add(listener);
       return () => {
-        shared.listeners.delete(listener);
+        shared.rosterListeners.delete(listener);
       };
     },
-    version: () => shared.version,
+    rosterVersion: () => shared.rosterVersion,
+    subscribeMute(listener) {
+      shared.muteListeners.add(listener);
+      return () => {
+        shared.muteListeners.delete(listener);
+      };
+    },
     size: () => shared.instances.size,
   };
 }
@@ -152,6 +210,9 @@ export function instanceFor(client: PluginClientContext, announcer: Announcer): 
     },
     announcer() {
       return announcer;
+    },
+    stopPlayback() {
+      announcer.stopPlayback();
     },
   };
 }

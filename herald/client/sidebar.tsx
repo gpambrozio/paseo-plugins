@@ -81,7 +81,9 @@ function WaitingPopover({ theme, host, openScreen }: PluginPopoverProps) {
       ? `Could not load: ${waiting.error.message}`
       : waiting.data === undefined || waiting.data.loading
         ? "Loading…"
-        : "Nothing needs you right now.";
+        : waiting.data.definitive
+          ? "Nothing needs you right now."
+          : "Could not check everything.";
 
   const styles = useMemo(() => {
     const { colors } = theme;
@@ -119,7 +121,7 @@ function WaitingPopover({ theme, host, openScreen }: PluginPopoverProps) {
       <Text style={styles.heading}>{rows.length === 0 ? "Herald" : waitingLabel(rows.length)}</Text>
       {rows.length === 0 ? <Text style={styles.empty}>{emptyText}</Text> : null}
       {waiting.data?.failures.map((failure) => (
-        <Text key={failure.serverId} style={styles.empty}>
+        <Text key={`${failure.serverId}:${failure.kind}`} style={styles.empty}>
           Could not read {failure.label}.
         </Text>
       ))}

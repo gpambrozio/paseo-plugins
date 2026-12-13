@@ -64,7 +64,7 @@ afterEach(() => {
 const AUDIO = { mimeType: "audio/wav", base64: "AAAA" };
 
 describe("the announcer's mute and unload checks", () => {
-  it("plays a rendered sentence when nothing has changed", async () => {
+  it("plays a rendered sentence when nothing has changed", async function () {
     const { client, renders } = fakeClient();
     announcer = startAnnouncer(client);
     const done = announcer.speakEntry({ summary: { status: "ready", text: "Hi.", model: "m" } } as never);
@@ -74,7 +74,7 @@ describe("the announcer's mute and unload checks", () => {
     expect(web.playAudio).toHaveBeenCalledTimes(1);
   });
 
-  it("does not play a sentence whose render finished after the user muted", async () => {
+  it("does not play a sentence whose render finished after the user muted", async function () {
     const { client, renders } = fakeClient();
     announcer = startAnnouncer(client);
     const done = announcer.speakEntry({ summary: { status: "ready", text: "Hi.", model: "m" } } as never);
@@ -86,7 +86,7 @@ describe("the announcer's mute and unload checks", () => {
     expect(web.speak).not.toHaveBeenCalled();
   });
 
-  it("does not fall back to the browser voice when the render fails after muting", async () => {
+  it("does not fall back to the browser voice when the render fails after muting", async function () {
     const { client, renders } = fakeClient();
     announcer = startAnnouncer(client);
     const done = announcer.speakEntry({ summary: { status: "ready", text: "Hi.", model: "m" } } as never);
@@ -97,7 +97,7 @@ describe("the announcer's mute and unload checks", () => {
     expect(web.speak).not.toHaveBeenCalled();
   });
 
-  it("does not fall back to the browser voice when the render fails after the client unloaded", async () => {
+  it("does not fall back to the browser voice when the render fails after the client unloaded", async function () {
     const { client, renders } = fakeClient();
     announcer = startAnnouncer(client);
     const done = announcer.speakEntry({ summary: { status: "ready", text: "Hi.", model: "m" } } as never);
@@ -109,7 +109,7 @@ describe("the announcer's mute and unload checks", () => {
     expect(web.playAudio).not.toHaveBeenCalled();
   });
 
-  it("falls back to the browser voice when the render fails and nothing else changed", async () => {
+  it("falls back to the browser voice when the render fails and nothing else changed", async function () {
     const { client, renders } = fakeClient();
     announcer = startAnnouncer(client);
     const done = announcer.speakEntry({ summary: { status: "ready", text: "Hi.", model: "m" } } as never);
@@ -119,7 +119,7 @@ describe("the announcer's mute and unload checks", () => {
     expect(web.speak).toHaveBeenCalledTimes(1);
   });
 
-  it("lets Test voice speak while muted, since that is how the voice is checked", async () => {
+  it("lets Test voice speak while muted, since that is how the voice is checked", async function () {
     const { client, renders } = fakeClient();
     announcer = startAnnouncer(client);
     setMutedHere(true);

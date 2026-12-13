@@ -482,16 +482,22 @@ badge and screen stayed empty. Now the list is read from all of them, and four f
   older Herald without this registry — lists from Paseo's flags alone, its rows marked
   `herald: "absent"`, with no speaker. A registered Herald that did not answer in time is
   `"unavailable"` and one still being asked is `"loading"`; the cards say which. The registry also
-  has `subscribe`/`version` (a `useSyncExternalStore` source), so a host whose Herald registers late
-  refreshes its summaries and speaker at once instead of at the next poll.
+  has `subscribeRoster`/`rosterVersion` (a `useSyncExternalStore` source) reporting *which* host's
+  Herald registered or left, so that host's attention query is invalidated at once — only that one,
+  and its data stays on screen until the answer replaces it (an unloaded host's entries are replaced
+  by "no Herald there"). Attention keys are stable per host (`client/queries.ts`); nothing global
+  is in a key, or a mute or another host's registration would start fresh, empty queries everywhere.
+  A throwing roster listener is caught so it cannot strand a registration.
 - **Identity is `(serverId, agentId)`.** Agent and workspace ids are only unique per host: rows are
   keyed with `rowKey`, workspace titles with `workspaceKey`, and the screen's focus param is a pair
   (`agent` and `host`; a link saved without `host` still matches by agent). Opening an agent passes
   `serverId` to `navigation.openAgent`; replaying one goes to that host's announcer, so its voice,
   settings and renderer are the ones used. The mute flag is the one thing shared across hosts: it
   lives in the registry, not a module variable, or the screen's mute button would silence only the
-  bundle it is drawn from; every mounted screen subscribes to it. Muting also stops what is being
-  said, and every delivery rechecks `stopped` and the mute right before playing and again after
+  bundle it is drawn from; every mounted screen subscribes to it (`subscribeMute`, separate from the
+  roster). Muting also stops what is being said *in every registered bundle* — each owns its own audio
+  element, so `setMuted(true)` calls every instance's `stopPlayback()` (isolated in try/catch), which
+  leaves the announcers running — and every delivery rechecks `stopped` and the mute right before playing and again after
   `renderSpeech` resolves *or fails* (a failed render must not fall through to the browser voice
   after an unload or a mute); only *Test voice* bypasses it, as an explicit flag in the queue. This
   holds for 0.9.0+ bundles: an older Herald on another host reads its own mute and keeps speaking.
@@ -499,9 +505,14 @@ badge and screen stayed empty. Now the list is read from all of them, and four f
   Herald's entries — each polled and failing alone (`useQueries`; `combineWaiting` in
   `client/aggregate.ts` folds what has settled). A slow host publishes later and never delays another
   host's rows; Herald's entries have an 8 s deadline and the flags list without them meanwhile; a
-  workspace-title failure drops no row. A host whose flags failed lands in `failures` and the screen
-  names it in a banner; only when every host failed is there an `error`, so a lone host shows the
-  error it always did. Flags and workspaces follow `pageInfo.nextCursor` (`fetchAllPages`, capped at
+  workspace-title failure drops no row. Each row source is used as it arrives, joined against an empty
+  counterpart if the other is pending or failed, so a Herald card does not wait for slow flags. A
+  failed source lands in `failures` (screen banner, popover line); a refresh that fails after a good
+  answer keeps that answer but is marked stale and reported, never shown as current (`settle`).
+  `Waiting.definitive` says whether an empty list means nothing waits — false while any source is
+  pending, failed or stale — and gates "Nothing needs you right now" and "that agent is no longer
+  waiting". Only when every host's agent list failed and no Herald entries came from anywhere is
+  there an `error`, so a lone host shows the error it always did. Flags and workspaces follow `pageInfo.nextCursor` (`fetchAllPages`, capped at
   10 pages) so a waiting agent beyond the first 100 is not lost — it matters most on a host with no
   Herald, where flags are the only source. The query cache is TanStack's; there is no manual cache.
 

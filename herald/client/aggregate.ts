@@ -18,7 +18,11 @@ import { joinRows, sortRows, workspaceKey, type FlaggedAgent, type HeraldState, 
 export type Settled<T> =
   | { status: "pending" }
   | { status: "error"; message: string }
-  | { status: "success"; data: T };
+  /**
+   * `stale` is set when the latest refresh failed and `data` is the last good answer: still worth
+   * showing, never to be mistaken for current.
+   */
+  | { status: "success"; data: T; stale?: string };
 
 /** Everything known about one host so far. */
 export interface HostState {
@@ -36,6 +40,8 @@ export interface HostFailure {
   serverId: string;
   label: string;
   message: string;
+  /** Which read failed: Paseo's agent list, or Herald's entries. */
+  kind: "agents" | "herald";
 }
 
 export interface Waiting {
@@ -46,8 +52,13 @@ export interface Waiting {
   failures: HostFailure[];
   /** How many hosts were asked. Above one, rows say which host they belong to. */
   hostCount: number;
-  /** Some host has not yet answered with its agent list, so more rows may still arrive. */
+  /** Some host has not yet answered with its agent list or Herald's entries, so more rows may arrive. */
   loading: boolean;
+  /**
+   * Whether an empty list means nothing is waiting: every host has answered both reads, and none
+   * of them failed or is showing an old answer. False while loading and after a partial failure.
+   */
+  definitive: boolean;
 }
 
 function heraldStateOf(attention: Settled<AttentionEntry[] | null>): HeraldState {
@@ -62,34 +73,65 @@ function heraldStateOf(attention: Settled<AttentionEntry[] | null>): HeraldState
 }
 
 /**
- * Folds what has settled into the list. `waiting` is null until some host has answered, and
- * `error` is set — instead — only when every host failed, so a lone host shows the error it always
- * did and a failing host among several is a `failures` entry that leaves the others listed.
+ * Folds what has settled into the list. Each host's two row sources — Paseo's flags and Herald's
+ * entries — are used as they arrive, each joined against an empty counterpart when the other has not
+ * answered or failed, so a Herald card surfaces without waiting for a slow or failing flags list.
+ *
+ * `waiting` is null until some host has produced rows or an answer, and `error` is set — instead —
+ * only when every host's agent list failed and no Herald entries came from anywhere, so a lone host
+ * shows the error it always did. A refresh that failed after a good answer keeps that answer's rows
+ * but is listed in `failures`, never shown as current.
  */
-export function combineWaiting(hosts: HostState[]): { waiting: Waiting | null; error: string | null } {
-  const failures: HostFailure[] = hosts.flatMap((host) =>
-    host.flags.status === "error"
-      ? [{ serverId: host.serverId, label: host.label, message: host.flags.message }]
-      : [],
-  );
-  if (hosts.length > 0 && failures.length === hosts.length) {
-    return {
-      waiting: null,
-      error:
-        failures.length === 1
-          ? (failures[0]?.message ?? "Could not load")
-          : failures.map((failure) => `${failure.label}: ${failure.message}`).join("; "),
-    };
-  }
-  if (hosts.every((host) => host.flags.status === "pending")) return { waiting: null, error: null };
+/**
+ * The fields of a query's result that `settle` reads.
+ */
+export interface QueryResultLike<T> {
+  data: T | undefined;
+  status: "pending" | "error" | "success";
+  error: unknown;
+}
 
+/** What a query has so far. */
+export function settle<T>(result: QueryResultLike<T>): Settled<T> {
+  const message = result.error instanceof Error ? result.error.message : String(result.error);
+  // A refresh that failed after a good answer keeps the answer, marked stale: it must not pass for
+  // current, so the failure travels with it.
+  if (result.data !== undefined) {
+    return result.status === "error" ? { status: "success", data: result.data, stale: message } : { status: "success", data: result.data };
+  }
+  if (result.status === "error") return { status: "error", message };
+  return { status: "pending" };
+}
+
+export function combineWaiting(hosts: HostState[]): { waiting: Waiting | null; error: string | null } {
+  const failures: HostFailure[] = [];
   const rows: Row[] = [];
   const workspaceNames: Record<string, string> = {};
+  let anyUsable = false;
+  let loading = false;
+  let attentionIncomplete = false;
   hosts.forEach((host) => {
-    if (host.flags.status === "success") {
-      const herald = heraldStateOf(host.attention);
-      const entries = host.attention.status === "success" ? (host.attention.data ?? []) : [];
-      rows.push(...joinRows(entries, host.flags.data, { serverId: host.serverId, label: host.label, herald }));
+    const identity = { serverId: host.serverId, label: host.label };
+    const flagsData = host.flags.status === "success" ? host.flags.data : null;
+    const attentionData = host.attention.status === "success" ? host.attention.data : null;
+    if (host.flags.status === "pending") loading = true;
+    if (host.flags.status === "error") failures.push({ ...identity, message: host.flags.message, kind: "agents" });
+    if (host.flags.status === "success" && host.flags.stale !== undefined) {
+      failures.push({ ...identity, message: `${host.flags.stale} (showing the last list)`, kind: "agents" });
+    }
+    if (host.attention.status === "pending") {
+      loading = true;
+    } else if (host.attention.status === "error") {
+      attentionIncomplete = true;
+      failures.push({ ...identity, message: host.attention.message, kind: "herald" });
+    } else if (host.attention.stale !== undefined) {
+      attentionIncomplete = true;
+      failures.push({ ...identity, message: `${host.attention.stale} (showing the last summaries)`, kind: "herald" });
+    }
+    const herald = host.attention.status === "success" && host.attention.stale !== undefined ? "unavailable" : heraldStateOf(host.attention);
+    if (flagsData !== null || attentionData !== null) {
+      anyUsable = true;
+      rows.push(...joinRows(attentionData ?? [], flagsData ?? [], { ...identity, herald }));
     }
     if (host.workspaces.status === "success") {
       host.workspaces.data.forEach((workspace) => {
@@ -97,13 +139,28 @@ export function combineWaiting(hosts: HostState[]): { waiting: Waiting | null; e
       });
     }
   });
+  const agentFailures = failures.filter((failure) => failure.kind === "agents");
+  const allFailed =
+    hosts.length > 0 && hosts.every((host) => host.flags.status === "error") && !anyUsable;
+  if (allFailed) {
+    return {
+      waiting: null,
+      error:
+        agentFailures.length === 1
+          ? (agentFailures[0]?.message ?? "Could not load")
+          : agentFailures.map((failure) => `${failure.label}: ${failure.message}`).join("; "),
+    };
+  }
+  // Nothing to show and nothing to report yet: still waiting on the first answers.
+  if (!anyUsable && failures.length === 0) return { waiting: null, error: null };
   return {
     waiting: {
       rows: sortRows(rows),
       workspaceNames,
       failures,
       hostCount: hosts.length,
-      loading: hosts.some((host) => host.flags.status === "pending"),
+      loading,
+      definitive: !loading && failures.length === 0 && !attentionIncomplete,
     },
     error: null,
   };
@@ -124,12 +181,16 @@ export async function fetchAllPages<T>(
   maxPages: number = MAX_PAGES,
 ): Promise<T[]> {
   const all: T[] = [];
+  const seen = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; page < maxPages; page += 1) {
     const result = await listPage(cursor);
     all.push(...result.entries);
-    if (!result.pageInfo.hasMore || result.pageInfo.nextCursor === null) break;
-    cursor = result.pageInfo.nextCursor;
+    const next = result.pageInfo.nextCursor;
+    // A daemon that repeats a cursor would be asked for the same page until the cap.
+    if (!result.pageInfo.hasMore || next === null || seen.has(next)) break;
+    seen.add(next);
+    cursor = next;
   }
   return all;
 }

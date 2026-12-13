@@ -323,13 +323,15 @@ export function HeraldScreen(props: PluginScreenProps) {
   useWaitingNudges(props.host);
 
   const rows = waiting.data?.rows ?? null;
-  const loading = waiting.data === undefined || (waiting.data.loading && waiting.data.rows.length === 0);
+  const definitive = waiting.data?.definitive ?? false;
+  // Spinning only while an answer can still arrive: a terminal error is shown, not waited out.
+  const loading = waiting.error === null && (waiting.data === undefined || (waiting.data.loading && waiting.data.rows.length === 0));
   const workspaceNames = useMemo(() => waiting.data?.workspaceNames ?? {}, [waiting.data]);
   const error = waiting.error === null ? null : errorText(waiting.error);
   const failures = waiting.data?.failures ?? [];
   const showHosts = (waiting.data?.hostCount ?? 1) > 1;
   // The one shared flag, so a second mounted screen follows this one's button and the reverse.
-  const muted = useSyncExternalStore(heraldHosts.subscribe, isMutedHere, isMutedHere);
+  const muted = useSyncExternalStore(heraldHosts.subscribeMute, isMutedHere, isMutedHere);
   const [testing, setTesting] = useState(false);
 
   // The agent the popover asked for: scrolled to once per request, when its
@@ -364,7 +366,8 @@ export function HeraldScreen(props: PluginScreenProps) {
     },
     [focusKey, scrollToFocus],
   );
-  const focusGone = focusId !== null && rows !== null && focusRow === undefined;
+  // Gone only once every host has answered both reads; before that the card may still arrive.
+  const focusGone = focusId !== null && rows !== null && focusRow === undefined && definitive;
 
   // The agent opens on the host it lives on, which is not always the one this screen is drawn from.
   const openAgent = props.navigation?.openAgent;
@@ -491,16 +494,21 @@ export function HeraldScreen(props: PluginScreenProps) {
         </View>
       )}
       {failures.map((failure) => (
-        <View key={failure.serverId} style={styles.banner}>
+        <View key={`${failure.serverId}:${failure.kind}`} style={styles.banner}>
           <Text style={styles.bannerText}>
             Could not read {failure.label}: {failure.message}
           </Text>
         </View>
       ))}
       <ScrollView ref={scrollRef} contentContainerStyle={styles.list}>
-        {rows === null || loading ? (
+        {loading ? (
           <View style={styles.empty}>
             <ActivityIndicator color={props.theme.colors.foregroundMuted} />
+          </View>
+        ) : rows === null ? null : rows.length === 0 && !definitive ? (
+          <View style={styles.empty}>
+            <Text style={styles.emptyTitle}>Could not check everything</Text>
+            <Text style={styles.emptyText}>Something did not answer, so this may not be the whole picture. See above.</Text>
           </View>
         ) : rows.length === 0 ? (
           <View style={styles.empty}>
