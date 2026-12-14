@@ -2,7 +2,7 @@
  * The built-in PR watch (`templates/watches/pr-watch`), run as the runner runs it — seeded into a
  * temporary home, executed by its `#!` line — against a stand-in `gh` that answers from a fixture file.
  */
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -32,6 +32,7 @@ const DONE_EARLIER = "https://github.com/me/web/pull/2";
 const FAKE_GH = `#!/usr/bin/env node
 const fs = require("node:fs");
 const args = process.argv.slice(2);
+if (process.platform === "win32") args.unshift(require("node:path").basename(process.argv[1]));
 fs.appendFileSync(process.env.FAKE_GH_LOG, args.join(" ") + "\\n");
 const fixture = JSON.parse(fs.readFileSync(process.env.FAKE_GH, "utf8"));
 if (args[0] === "api" && args[1] === "user") {
@@ -72,15 +73,31 @@ async function setup() {
   const home = join(root, "home");
   // PATH is only these, so no real gh on the machine can answer: `bin` has the stand-in and node,
   // `noGh` has node alone.
-  const bin = join(root, "bin");
+  const bin = join(root, process.platform === "win32" ? "tools; archive" : "bin");
   const noGh = join(root, "no-gh");
   const state = join(root, "state");
   await Promise.all([mkdir(join(home, "data"), { recursive: true }), mkdir(bin), mkdir(noGh), mkdir(state)]);
   await seedWatches(home);
-  await writeFile(join(bin, "gh"), FAKE_GH, "utf8");
-  await chmod(join(bin, "gh"), 0o755);
-  await symlink(process.execPath, join(bin, "node"));
-  await symlink(process.execPath, join(noGh, "node"));
+  if (process.platform === "win32") {
+    // execFile("gh", ["api" | "pr", ...]) needs a real .exe. Use Node as gh.exe
+    // so the first argument selects the corresponding fixture script in cwd.
+    const nodeAt = (path: string) => link(process.execPath, path).catch(() => copyFile(process.execPath, path));
+    // A bare launch would run these home-local copies instead of the PATH fixtures.
+    for (const name of ["node.exe", "gh.exe"]) {
+      await copyFile(join(process.env.SystemRoot!, "System32", "hostname.exe"), join(home, name));
+    }
+    await nodeAt(join(bin, "gh.exe"));
+    for (const command of ["api", "pr"]) {
+      await writeFile(join(home, command), FAKE_GH);
+    }
+    await nodeAt(join(bin, "node.exe"));
+    await nodeAt(join(noGh, "node.exe"));
+  } else {
+    await writeFile(join(bin, "gh"), FAKE_GH, "utf8");
+    await chmod(join(bin, "gh"), 0o755);
+    await symlink(process.execPath, join(bin, "node"));
+    await symlink(process.execPath, join(noGh, "node"));
+  }
   await writeFile(
     join(home, "data", "backlog.md"),
     [
@@ -108,7 +125,7 @@ async function setup() {
     return runWatchScript(join(home, "watches", "pr-watch"), {
       cwd: home,
       env: {
-        PATH: path,
+        ...(process.platform === "win32" ? { path: `"${path}"` } : { PATH: path }),
         FIRSTMATE_HOME: home,
         FIRSTMATE_BACKLOG: join(home, "data", "backlog.md"),
         FIRSTMATE_WATCH_NAME: "pr-watch",
@@ -173,7 +190,7 @@ describe("pr-watch", () => {
 
     result = await run();
     expect(result).toMatchObject({ code: 0, stdout: "" });
-  });
+  }, 20_000); // Three Windows supervisor launches.
 
   it("prints every piece of GitHub text quoted and escaped, so none of it reads as the script's own words", async () => {
     const { answer, run } = await setup();
@@ -206,8 +223,11 @@ describe("pr-watch", () => {
     const { answer, run, state, home } = await setup();
     const urls = [1, 2, 3, 4, 5, 6].map((n) => `https://github.com/someone/lib/pull/${n}`);
     await writeFile(join(home, "data", "backlog.md"), `## In flight\n${urls.map((url) => `- [ ] x ${url}`).join("\n")}\n`, "utf8");
-    await answer(Object.fromEntries(urls.map((url) => [url, pull({ delayMs: 800 })])));
-    const budget = { FIRSTMATE_PR_WATCH_BUDGET_MS: "400" };
+    // The initial gh api user can itself take over 1.5 s on a cold Windows run.
+    // Keep every PR reply slower than the whole budget, regardless of startup.
+    const budgetMs = process.platform === "win32" ? 3500 : 400;
+    await answer(Object.fromEntries(urls.map((url) => [url, pull({ delayMs: budgetMs + 400 })])));
+    const budget = { FIRSTMATE_PR_WATCH_BUDGET_MS: String(budgetMs) };
     const saved = async () => JSON.parse(await readFile(join(state, "prs.json"), "utf8")).prs as Record<string, { seen?: boolean }>;
 
     const first = await run(undefined, budget);
@@ -219,7 +239,7 @@ describe("pr-watch", () => {
     const after = await saved();
     expect(Object.keys(after).sort()).toEqual(urls);
     expect(Object.values(after).every((entry) => entry.seen === true)).toBe(true);
-  });
+  }, 20_000);
 
   it("mentions a pull request gh keeps failing on once, and fails the run when gh can read none", async () => {
     const { answer, run } = await setup();
@@ -249,7 +269,7 @@ describe("pr-watch", () => {
     expect(none.code).toBe(1);
     expect(none.stderr).toContain("gh could not read any of the backlog's pull requests");
     expect(none.stderr).toContain("HTTP 401");
-  });
+  }, 30_000); // Six Windows supervisor launches.
 
   it("fails with a sentence when gh is not there, and is silent with no pull requests", async () => {
     const { run, home, noGh } = await setup();

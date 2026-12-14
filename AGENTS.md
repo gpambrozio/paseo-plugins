@@ -314,6 +314,14 @@ really ships the package; anything moved into `dependencies` without a runtime i
 onto every user's daemon for nothing. The one exception is `skills`, which bundles the CommonMark
 parser Paseo itself uses (see `skills/AGENTS.md`).
 
+**Each plugin overrides `glob` to `^14.0.6`.** `react-native` 0.81.5 — pinned to what Paseo ships
+— and its tooling (`@react-native/codegen`, `rimraf` 3, `test-exclude` 6) all ask for `glob@^7`,
+a line that will never get the fix for GHSA-c6wh-w8c3-cv3g, so no in-range update clears the alert.
+The override forces glob 14 onto code written for glob 7, which would break if anything ran it;
+nothing does, because `react-native` is here for its types alone and never executes in a typecheck,
+a test or a plugin. Drop the override once `react-native` moves to a release that no longer pulls
+glob 7 in.
+
 `files` in each `package.json` is what ships — the manifest, the two entries, `client/`, `server/`,
 `shared/`, the changelog, minus `**/*.test.ts`; `firstmate` adds `templates/`, the files it writes into
 its home, read at runtime rather than compiled in. npm adds `README.md` and `LICENSE` on its own, which

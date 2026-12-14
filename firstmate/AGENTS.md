@@ -357,8 +357,10 @@ agent's `agent.turn.before`/`agent.turn.after`. Until then, after a plugin start
 What the card shows and the queue itself are in `$PASEO_HOME/plugin-data/firstmate/watches.json`, so a
 reload neither loses an output the script has already moved past (the PR watch's baseline has advanced)
 nor reports a failure twice. A failure — non-zero exit, timeout, a script that will not start — is queued
-once, with stderr's tail, and marks the watch `failing` until a run succeeds; its stdout is not sent. A
-run is its own process group (`detached`), so a timeout's SIGTERM, and SIGKILL two seconds later, reach its
+once, with stderr's tail, and marks the watch `failing` until a run succeeds; its stdout is not sent. On Windows,
+`server/windows-watch.ts` puts the supervisor in a kill-on-close job before launching the interpreter.
+It stays until the last descendant exits, so stopping it works even after the interpreter exits.
+On POSIX a run is its own process group (`detached`), so a timeout's SIGTERM, and SIGKILL two seconds later, reach its
 `gh` — the SIGKILL fires even when the script itself has exited, since a child that ignores SIGTERM and has
 closed its pipes outlives it. A plugin stop aborts running scripts the same way, and starts nothing after,
 even from a tick already under way (`runWatchScript` checks an already-aborted signal before spawning). A watch still running when it is due again is
