@@ -428,6 +428,89 @@ describe("text the host would link into the workspace is shown as plain text", (
     // Some tokens are not paths to the host, and those stay Markdown.
     expect(markdownSegments).toBeGreaterThan(0);
   });
+
+  it("keeps a backticked dot name as written, whatever its extension", () => {
+    const tokens = [
+      ".gitignore",
+      ".editorconfig",
+      ".env",
+      ".git/",
+      "config/.editorconfig",
+      "a/.b",
+      "a\\.b",
+      "~/.bashrc",
+      ".x:12",
+      "...args",
+      ".then",
+    ];
+    for (const token of tokens) {
+      // Paseo 0.13's own classification of the whole code span: a file in the workspace.
+      const classified = paseo.classifyAssistantFileLink(token, { workspaceRoot: WORKSPACE });
+      expect(classified?.kind, token).toBeDefined();
+      expect(classified?.kind, token).not.toBe("external");
+      const body = `Read \`${token}\` now.`;
+      expect(segments(body)).toEqual([{ kind: "text", text: body }]);
+      for (const place of [
+        (t: string) => `- \`${t}\``,
+        (t: string) => `| \`${t}\` |\n| - |`,
+        (t: string) => `> See \`\` ${t} \`\`.`,
+      ]) {
+        expectInert(place(token));
+      }
+    }
+  });
+
+  it("leaves a dot name in prose as Markdown, which Paseo does not link", () => {
+    const body = "Add .gitignore and .editorconfig, then run ...";
+    expect(host(body).fileLinks).toEqual([]);
+    expect(prepare(body)).toBe(body);
+  });
+
+  it("treats typographic and CJK quotes as the edge of a path, as newer Paseo does", () => {
+    // Paseo 0.21.3 (`markdown/source.ts`) ends a prose path at these; 0.13 reads them as part
+    // of the word. Either way the block is shown as written.
+    const quotes = [
+      ["“", "”"],
+      ["‘", "’"],
+      ["「", "」"],
+      ["（", "）"],
+      ["【", "】"],
+    ];
+    for (const [open, close] of quotes) {
+      for (const token of ["README.md", "references/guide.md", "./run", "a/b/c", "a/b:3"]) {
+        for (const body of [
+          `See ${open}${token}${close} first.`,
+          `See${open}${token}${close}…`,
+          `See \`${open}${token}${close}\`.`,
+        ]) {
+          expect(segments(body), body).toEqual([{ kind: "text", text: body }]);
+        }
+      }
+      const dotName = `Copy \`${open}.gitignore${close}\`.`;
+      expect(segments(dotName)).toEqual([{ kind: "text", text: dotName }]);
+    }
+    expect(prepare("A “quoted” word.")).toBe("A “quoted” word.");
+  });
+
+  it("scans a long unbroken token in linear time", () => {
+    const long = 200_000;
+    for (const token of [
+      "a".repeat(long),
+      `${"a".repeat(long)}/`,
+      `/${"a".repeat(long)}`,
+      ".".repeat(long),
+      "a.".repeat(long / 2),
+      `https://example.com/${"a".repeat(long)}`,
+    ]) {
+      for (const body of [`Read ${token} now.`, `Read \`${token}\` now.`]) {
+        const started = performance.now();
+        segments(body);
+        expect(performance.now() - started, `${token.slice(0, 12)}… in ${body.slice(0, 6)}`).toBeLessThan(
+          1500,
+        );
+      }
+    }
+  });
 });
 
 describe("a destination with no accurate target is shown as plain text", () => {
@@ -471,6 +554,61 @@ describe("a destination with no accurate target is shown as plain text", () => {
   });
 });
 
+describe("a plain-text block keeps the definitions it refers to visible", () => {
+  const definition = "[setup]: references/checklist.md";
+
+  it("shows the definition as written after a paragraph that falls back", () => {
+    const paragraph = "Open `SKILL.md` and follow [the checklist][setup].";
+    expect(segments(`${paragraph}\n\n${definition}`)).toEqual([
+      { kind: "text", text: paragraph },
+      { kind: "text", text: definition },
+    ]);
+  });
+
+  it("shows it even when a Markdown segment uses the same definition", () => {
+    const paragraph = "Open `SKILL.md` and follow [the checklist][SETUP].";
+    const body = `Read [the checklist][setup] first.\n\n${paragraph}\n\n${definition}`;
+    expect(segments(body)).toEqual([
+      { kind: "markdown", text: `Read [the checklist](${DIR}/references/checklist.md) first.` },
+      { kind: "text", text: paragraph },
+      { kind: "text", text: definition },
+    ]);
+    expectInert(body);
+  });
+
+  it("shows a definition before the paragraph, or inside a block quote", () => {
+    const paragraph = "Run `scripts/setup.sh` per [the checklist][setup].";
+    expect(segments(`${definition}\n\n${paragraph}`)).toEqual([
+      { kind: "text", text: definition },
+      { kind: "text", text: paragraph },
+    ]);
+    const quote = `> Note.\n>\n> ${definition}`;
+    expect(segments(`${paragraph}\n\n${quote}`)).toEqual([
+      { kind: "text", text: paragraph },
+      { kind: "text", text: quote },
+    ]);
+  });
+
+  it("follows definitions that become visible in turn", () => {
+    // The paragraph needs [a], which sits in a quote that also refers to [b].
+    const quote = "> [a]: one.md\n>\n> See [it][b].";
+    const paragraph = "Open `SKILL.md` and [it][a].";
+    const body = `${quote}\n\n${paragraph}\n\n[b]: two.md\n\nThe end.`;
+    expect(segments(body)).toEqual([
+      { kind: "text", text: quote },
+      { kind: "text", text: paragraph },
+      { kind: "text", text: "[b]: two.md" },
+      { kind: "markdown", text: "The end." },
+    ]);
+  });
+
+  it("still drops a definition only Markdown segments use", () => {
+    expect(segments(`See [the checklist][setup].\n\n${definition}`)).toEqual([
+      { kind: "markdown", text: `See [the checklist](${DIR}/references/checklist.md).` },
+    ]);
+  });
+});
+
 describe("code is copied exactly as written", () => {
   /** Each code value the reader can copy: from the host's render, or from a plain-text segment. */
   const copyable = (body: string) => {
@@ -495,6 +633,70 @@ describe("code is copied exactly as written", () => {
       expect(values.includes(value) || text.includes(value), JSON.stringify(value)).toBe(true);
     }
   };
+
+  /**
+   * Every code value the reader gets, in document order: from the host's render of a Markdown
+   * segment, or from a plain-text segment as written (parsed alone, as a reader copying it would
+   * read it). It must equal the original's, value for value: same whitespace, same block count.
+   */
+  const codeSequence = (body: string) => {
+    const values = (markdown: string) => {
+      const out: string[] = [];
+      const visit = (node: Node) => {
+        if (node.type === "code" || node.type === "inlineCode") out.push(`${node.type}:${node.value}`);
+        node.children?.forEach(visit);
+      };
+      visit(parseGfm(markdown));
+      return out;
+    };
+    return {
+      original: values(body),
+      copied: segments(body).flatMap((segment) =>
+        values(segment.kind === "markdown" ? host(segment.text).rendered : segment.text),
+      ),
+    };
+  };
+  const expectSameCode = (body: string, expected: string[]) => {
+    const { original, copied } = codeSequence(body);
+    expect(original, "the fixture's own code").toEqual(expected);
+    expect(copied, JSON.stringify(body)).toEqual(expected);
+  };
+
+  it("keeps an indented fence's code exactly, wherever its segment starts", () => {
+    const fence = "  ```\n  echo hi\n    indented\n  ```";
+    expectSameCode(fence, ["code:echo hi\n  indented"]);
+    expect(segments(fence)).toEqual([{ kind: "markdown", text: fence }]);
+    expectSameCode(`<div>x</div>\n\n${fence}`, ["code:echo hi\n  indented"]);
+    expectSameCode(`See \`scripts/run.sh\`.\n\n${fence}\n\nAfter.`, [
+      "inlineCode:scripts/run.sh",
+      "code:echo hi\n  indented",
+    ]);
+    // A text segment keeps the prefix too.
+    const html = "  <div>\n  ```\n  x\n  ```";
+    expect(segments(html)).toEqual([{ kind: "text", text: html }]);
+  });
+
+  it("keeps nested code in an indented list exactly", () => {
+    const list = "  - Step:\n\n        code here\n          more\n\n  - Next `x`";
+    expectSameCode(list, ["code:code here\n  more", "inlineCode:x"]);
+    expectSameCode(`<b>x</b>\n\n${list}`, ["code:code here\n  more", "inlineCode:x"]);
+    expect(markdownOf(segments(`<b>x</b>\n\n${list}`))).toEqual([list]);
+  });
+
+  it("does not join two indented examples around a removed definition", () => {
+    const body = "Intro.\n\n    one\n\n[x]: https://example.com/x\n\n    two\n\nUse [x].";
+    expectSameCode(body, ["code:one", "code:two"]);
+    expect(segments(body)).toEqual([
+      { kind: "markdown", text: "Intro.\n\n    one" },
+      { kind: "markdown", text: "    two\n\nUse [x](https://example.com/x)." },
+    ]);
+  });
+
+  it("shows a block as written when removing a nested definition would join its code", () => {
+    const body = "> Intro.\n>\n>     one\n>\n> [x]: https://example.com/x\n>\n>     two";
+    expectSameCode(body, ["code:one", "code:two"]);
+    expect(segments(body)).toEqual([{ kind: "text", text: body }]);
+  });
 
   it("does not touch relative paths inside code", () => {
     const body = "`[a](x.md)`\n\n```\n[a](x.md)\n```";

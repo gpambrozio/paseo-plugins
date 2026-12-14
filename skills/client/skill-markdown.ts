@@ -14,15 +14,18 @@
  * - every image and reference image becomes a link the reader opens on purpose (plain text inside
  *   another link);
  * - every link and reference link gets its destination resolved against the skill's directory;
- *   reference links become inline links and definitions are dropped, so no reference is left for
- *   the host to resolve on its own;
- * - code blocks (fenced or indented) and code spans are never edited.
+ *   reference links become inline links and definitions are dropped (a top-level one ends the
+ *   Markdown segment), so no reference is left for the host to resolve on its own;
+ * - code blocks (fenced or indented) and code spans are never edited, and a segment starts at the
+ *   start of its first line, so its code keeps its indentation.
  *
  * A block is returned exactly as written, as plain text to draw with `Text`, when it cannot be
  * made safe: it holds raw HTML (which the host converts to Markdown on its own terms), a
- * destination with no accurate target, or prose or inline code the host might link as a file. As a
- * last guard, each Markdown segment is parsed again and returned as written if it still holds any
- * of those.
+ * destination with no accurate target, or prose or inline code the host might link as a file
+ * (including a backticked dot name such as `.gitignore`). So is every definition a plain-text
+ * block refers to, so its destination stays readable. As a last guard, each Markdown segment is
+ * parsed again and returned as written if it still holds any of those, or if its code blocks and
+ * spans differ from the original's in any character or in number.
  */
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
@@ -115,30 +118,48 @@ const FILE_EXTENSIONS =
   "astro|bash|c|cc|cjs|cpp|cs|css|cts|cxx|env|fish|go|gql|gradle|graphql|h|hpp|htm|html|ini|java|" +
   "js|json|jsonc|jsx|kt|kts|less|lock|lua|md|mdx|mjs|mts|php|proto|py|rb|rs|sass|scss|sh|sql|" +
   "svelte|swift|toml|ts|tsx|txt|vue|xml|yaml|yml|zsh";
-const WEB_URL = /https?:\/\/[^\s<>]*/gi;
+// Typographic, CJK and fullwidth punctuation that newer Paseo (0.21.3, `markdown/source.ts`)
+// treats as the edge of a path or URL, as in `See “README.md”`. Treating it as an edge here too
+// only finds more, never fewer, of the paths an older host would see.
+const BOUNDARY =
+  "\u2018\u2019\u201C\u201D\u2026\u3000-\u3003\u3008-\u3011\u3014-\u301F" +
+  "\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF65";
+// A character that continues a word: ASCII word characters and non-ASCII outside BOUNDARY.
+const NON_ASCII_WORD =
+  "\u0080-\u2017\u201A-\u201B\u201E-\u2025\u2027-\u2FFF\u3004-\u3007\u3012-\u3013" +
+  "\u3020-\uFF00\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\uFF66-\uFFFF";
+const WEB_URL = new RegExp(String.raw`https?:\/\/[^\s<>${BOUNDARY}]*`, "gi");
+// Every alternative starts at a fixed character (`.`, one character before a separator, or a
+// separator) and scans no further than the next separator or space, so a match attempt is linear
+// in the length of the text, however long an unbroken token is.
 const FILE_LIKE = new RegExp(
   [
     // a file name with an extension the host knows, `x.md` or `x.md:12`
-    String.raw`\.(?:${FILE_EXTENSIONS})(?![\w\u0080-\uFFFF])`,
+    String.raw`\.(?:${FILE_EXTENSIONS})(?![\w${NON_ASCII_WORD}])`,
     // a path that starts like one: `/x`, `./x`, `../x`, `~/x`, `C:\x`, `\\host`, `file://`
-    String.raw`(?:^|[^\w\u0080-\uFFFF@.%+~-])(?:[A-Za-z]:|\.{0,2}|~)[\\/][^\s]`,
+    String.raw`(?:^|[^\w${NON_ASCII_WORD}@.%+~-])(?:[A-Za-z]:|\.{0,2}|~)[\\/][^\s]`,
     // two separators in one word, `a/b/c`
-    String.raw`[^\s\\/]*[\\/][^\s\\/]*[\\/]`,
+    String.raw`[\\/][^\s\\/]*[\\/]`,
     // one separator before a colon, `a/b:12`
     String.raw`[\\/][^\s\\/:]*:`,
   ].join("|"),
   "i",
 );
+// A name starting with a dot at the start of a code span, after a space, a separator or an
+// opening quote or bracket: `.gitignore`, `config/.editorconfig`, `.git/`, `...args`. Paseo
+// links a whole code span like that whatever its extension; it does not link them in prose.
+const DOT_NAME = new RegExp(String.raw`(?:^|[\s\\/"'\x60(\[{<${BOUNDARY}])\.[^\s${BOUNDARY}]`);
 
 /**
- * True when the host might turn some of `text` (prose, or a code span's content) into a file link.
- * The host recognises paths in plain prose and whole code spans that look like paths, and
- * resolves relative ones against the workspace. This is deliberately broader than the host's
- * grammar (the tests check it against Paseo 0.13's): a false alarm only shows a block as plain
- * text. A lone `and/or` is not a path to the host, and not to this.
+ * True when the host might turn some of `text` (prose, or with `code` a code span's content) into
+ * a file link. The host recognises paths in plain prose and whole code spans that look like
+ * paths, and resolves relative ones against the workspace. This is deliberately broader than the
+ * host's grammar (the tests check it against Paseo 0.13's): a false alarm only shows a block as
+ * plain text. A lone `and/or` is not a path to the host, and not to this.
  */
-function mayLinkFile(text: string): boolean {
-  return FILE_LIKE.test(text.replace(WEB_URL, " "));
+function mayLinkFile(text: string, code: boolean): boolean {
+  const rest = text.replace(WEB_URL, " ");
+  return FILE_LIKE.test(rest) || (code && DOT_NAME.test(rest));
 }
 
 /** Every ASCII punctuation character escaped, so the text parses back as exactly this text. */
@@ -175,6 +196,8 @@ class BlockRewriter {
   constructor(
     private readonly skillPath: string,
     private readonly definitions: ReadonlyMap<string, MdNode>,
+    /** Identifiers whose definitions a plain-text segment uses, so they stay visible. */
+    private readonly shown: ReadonlySet<string>,
   ) {}
 
   visit(node: MdNode, insideLink: boolean): void {
@@ -195,13 +218,22 @@ class BlockRewriter {
       case "inlineCode":
       case "text":
         // The host never recognises a link inside another link.
-        if (!insideLink && mayLinkFile(node.value ?? "")) this.fallback = true;
+        if (!insideLink && mayLinkFile(node.value ?? "", node.type === "inlineCode")) {
+          this.fallback = true;
+        }
         return;
       case "definition":
         // References become inline links, so the definition itself has nothing left to do. One
-        // without an accurate target stays visible as text, so its path can still be read.
-        if (resolveDest(node.url ?? "", this.skillPath).kind === "text") this.fallback = true;
-        else this.edits.push({ ...at, text: "" });
+        // without an accurate target stays visible as text, so its path can still be read, and
+        // so does one a plain-text segment refers to, which has no other way to show it.
+        if (
+          resolveDest(node.url ?? "", this.skillPath).kind === "text" ||
+          this.shown.has(node.identifier ?? "")
+        ) {
+          this.fallback = true;
+        } else {
+          this.edits.push({ ...at, text: "" });
+        }
         return;
       case "image":
       case "imageReference":
@@ -272,7 +304,7 @@ function applyEdits(source: string, start: number, end: number, edits: readonly 
 }
 
 /** The last guard: true when Markdown still holds something this file should have removed. */
-function unsafe(markdown: string): boolean {
+function unsafe(tree: MdNode): boolean {
   const check = (node: MdNode, insideLink: boolean): boolean => {
     switch (node.type) {
       case "html":
@@ -285,20 +317,110 @@ function unsafe(markdown: string): boolean {
         return false;
       case "inlineCode":
       case "text":
-        return !insideLink && mayLinkFile(node.value ?? "");
+        return !insideLink && mayLinkFile(node.value ?? "", node.type === "inlineCode");
       case "link":
         if (!isEmittable((node.url ?? "").trim())) return true;
         return (node.children ?? []).some((child) => check(child, true));
     }
     return (node.children ?? []).some((child) => check(child, insideLink));
   };
-  return check(parse(markdown), false);
+  return check(tree, false);
+}
+
+/** Every code block's and code span's text under `node`, in order: what a reader can copy. */
+function codeValues(node: MdNode, out: string[] = []): string[] {
+  if (node.type === "code" || node.type === "inlineCode") out.push(`${node.type}:${node.value}`);
+  for (const child of node.children ?? []) codeValues(child, out);
+  return out;
+}
+
+/** Adds the identifiers of the references under `node` that have a definition. */
+function collectReferences(node: MdNode, definitions: ReadonlyMap<string, MdNode>, out: Set<string>) {
+  if (
+    (node.type === "linkReference" || node.type === "imageReference") &&
+    definitions.has(node.identifier ?? "")
+  ) {
+    out.add(node.identifier ?? "");
+  }
+  for (const child of node.children ?? []) collectReferences(child, definitions, out);
+}
+
+/**
+ * Where a top-level block's first line starts: a block starts after its indentation, but a
+ * segment that dropped it would change the block (a fence indented two spaces would copy its
+ * code with two extra spaces, a list's nested code would shift).
+ */
+function lineStart(text: string, offset: number): number {
+  let at = offset;
+  while (at > 0 && (text[at - 1] === " " || text[at - 1] === "\t")) at--;
+  return at === 0 || text[at - 1] === "\n" || text[at - 1] === "\r" ? at : offset;
+}
+
+type Run = { start: number; end: number; edits: Edit[]; codes: string[]; blocks: MdNode[] };
+
+/**
+ * One pass over the top-level blocks, with the definitions in `shown` kept visible. Returns the
+ * segments and the identifiers the plain-text segments refer to.
+ */
+function segment(
+  body: string,
+  tree: MdNode,
+  skillPath: string,
+  definitions: ReadonlyMap<string, MdNode>,
+  shown: ReadonlySet<string>,
+): { segments: SkillSegment[]; references: Set<string> } {
+  const segments: SkillSegment[] = [];
+  const references = new Set<string>();
+  const asText = (start: number, end: number, blocks: readonly MdNode[]) => {
+    segments.push({ kind: "text", text: body.slice(start, end) });
+    for (const block of blocks) collectReferences(block, definitions, references);
+  };
+  let run: Run | null = null;
+  const flush = () => {
+    if (run) {
+      const markdown = applyEdits(body, run.start, run.end, run.edits);
+      const parsed = parse(markdown);
+      // Copied code must come out exactly as the reader sees it in the skill: same blocks, same
+      // spans, same whitespace. Anything else, or anything unsafe, is shown as written.
+      if (unsafe(parsed) || codeValues(parsed).join("\0") !== run.codes.join("\0")) {
+        asText(run.start, run.end, run.blocks);
+      } else {
+        segments.push({ kind: "markdown", text: markdown });
+      }
+    }
+    run = null;
+  };
+
+  for (const block of tree.children ?? []) {
+    const at = span(block);
+    if (!at) continue;
+    const start = lineStart(body, at.start);
+    const rewriter = new BlockRewriter(skillPath, definitions, shown);
+    rewriter.visit(block, false);
+    if (rewriter.fallback) {
+      flush();
+      asText(start, at.end, [block]);
+    } else if (block.type === "definition") {
+      // Dropped. The run ends here rather than closing over the gap, which could join the
+      // blocks on either side (two indented code examples would become one).
+      flush();
+    } else if (run) {
+      run.end = at.end;
+      run.edits.push(...rewriter.edits);
+      codeValues(block, run.codes);
+      run.blocks.push(block);
+    } else {
+      run = { start, end: at.end, edits: rewriter.edits, codes: codeValues(block), blocks: [block] };
+    }
+  }
+  flush();
+  return { segments, references };
 }
 
 /**
  * The segments to render, in order. `skillPath` is the path of the skill's `SKILL.md`.
  * Consecutive safe blocks share one Markdown segment; a block that cannot be made safe comes back
- * exactly as written, as a text segment.
+ * exactly as written, as a text segment, and so does every definition a text segment refers to.
  */
 export function prepareSkillMarkdown(body: string, skillPath: string): SkillSegment[] {
   const tree = parse(body);
@@ -311,42 +433,13 @@ export function prepareSkillMarkdown(body: string, skillPath: string): SkillSegm
   };
   collect(tree);
 
-  const segments: SkillSegment[] = [];
-  let run: { start: number; end: number; edits: Edit[] } | null = null;
-  // Top-level definitions dropped since the run's last block. Removed only if the run goes on
-  // past them; otherwise they sit outside it, so the run ends exactly where its last block does.
-  let dropped: Edit[] = [];
-  const flush = () => {
-    if (run) {
-      const markdown = applyEdits(body, run.start, run.end, run.edits);
-      segments.push(
-        unsafe(markdown)
-          ? { kind: "text", text: body.slice(run.start, run.end) }
-          : { kind: "markdown", text: markdown },
-      );
-    }
-    run = null;
-    dropped = [];
-  };
-
-  for (const block of tree.children ?? []) {
-    const at = span(block);
-    if (!at) continue;
-    const rewriter = new BlockRewriter(skillPath, definitions);
-    rewriter.visit(block, false);
-    if (rewriter.fallback) {
-      flush();
-      segments.push({ kind: "text", text: body.slice(at.start, at.end) });
-    } else if (block.type === "definition") {
-      dropped.push(...rewriter.edits);
-    } else if (run) {
-      run.end = at.end;
-      run.edits.push(...dropped, ...rewriter.edits);
-      dropped = [];
-    } else {
-      run = { ...at, edits: rewriter.edits };
-    }
+  // Showing a definition can turn the block holding it into text, which may refer to more
+  // definitions; the set only grows, so this ends after at most one pass per definition.
+  let shown = new Set<string>();
+  for (;;) {
+    const { segments, references } = segment(body, tree, skillPath, definitions, shown);
+    const missing = [...references].filter((identifier) => !shown.has(identifier));
+    if (missing.length === 0) return segments;
+    shown = new Set([...shown, ...missing]);
   }
-  flush();
-  return segments;
 }

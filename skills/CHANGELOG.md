@@ -22,14 +22,17 @@ read before you move.
   now points at the file next to the `SKILL.md`, not at a same-named file in the workspace. A
   destination that cannot be resolved accurately (absolute or protocol-relative paths, a path that
   leaves the filesystem root, an unknown scheme) is shown as plain text instead of a link. So is a
-  block with a file path in its prose or code spans, such as `references/guide.md`, which Paseo
-  would otherwise link to the workspace.
+  block with a file path in its prose or code spans, such as `references/guide.md`, or a
+  backticked dot name such as `.gitignore` or `config/.editorconfig`, which Paseo would otherwise
+  link to the workspace. A path between typographic or CJK quotes (`“README.md”`) counts too. A
+  reference definition that such a plain-text block uses stays visible as plain text, so its
+  destination can still be read.
 - **The text is parsed with the parser Paseo uses before anything is changed.** Images, links and
   reference definitions are found by `mdast-util-from-markdown` (now a runtime dependency, about
   200 KB in the client bundle, pinned to the versions Paseo 0.13.0 ships), so definitions inside
   block quotes or with the destination on the next line are handled, and code blocks, indented ones
-  included, are copied exactly as written. A block that cannot be shown safely as Markdown is shown
-  as plain text, exactly as written.
+  included, are copied exactly as written, with the same indentation and the same number of blocks.
+  A block that cannot be shown safely as Markdown is shown as plain text, exactly as written.
 - **Requires Paseo 0.13.0 or newer** (was 0.9.0), the first release whose plugin SDK exports
   `Markdown`.
 
