@@ -2,30 +2,31 @@
  * Prepares a skill's `SKILL.md` text for the host's Markdown component.
  *
  * Two things cannot be left to that component. A skill's text is untrusted, and the component
- * fetches an image as soon as it mounts (HTML `<img>` becomes a Markdown image first), so an
- * image would report the view to whoever hosts it. And it takes text only, so it resolves a
- * relative destination against the workspace, never against the skill's own directory.
+ * fetches an image as soon as it mounts, so an image would report the view to whoever hosts it.
+ * And it takes text only, so every relative destination it opens resolves against the workspace,
+ * never against the skill's own directory. That includes links it infers: a file name or path in
+ * prose or in inline code becomes a tappable link.
  *
- * Rewriting the raw text with patterns kept racing the host's real CommonMark parse, so this
- * parses the text with the parser Paseo uses (`mdast-util-from-markdown` plus GFM tables) and
- * edits only what that parse found:
+ * So this parses the text with the parser Paseo uses (`mdast-util-from-markdown` plus GFM tables,
+ * pinned to Paseo's versions) and, per top-level block, either rewrites what that parse found or
+ * gives up on the block:
  *
- * - every image, reference image and HTML `<img>` becomes a link the reader opens on purpose (or
- *   plain text inside a link);
- * - every link, reference link and HTML anchor gets its destination resolved against the skill's
- *   directory; reference links become inline links and definitions are dropped, so no reference
- *   is left for the host to resolve on its own;
+ * - every image and reference image becomes a link the reader opens on purpose (plain text inside
+ *   another link);
+ * - every link and reference link gets its destination resolved against the skill's directory;
+ *   reference links become inline links and definitions are dropped, so no reference is left for
+ *   the host to resolve on its own;
  * - code blocks (fenced or indented) and code spans are never edited.
  *
- * Where no accurate destination exists, the whole top-level block is returned as plain text, to be
- * drawn with `Text`: readable, the destination as written, and nothing for the host to link. As a
- * last guard, each Markdown segment is parsed again and falls back to plain text if it still holds
- * an image, a definition, or a destination this file would not produce.
+ * A block is returned exactly as written, as plain text to draw with `Text`, when it cannot be
+ * made safe: it holds raw HTML (which the host converts to Markdown on its own terms), a
+ * destination with no accurate target, or prose or inline code the host might link as a file. As a
+ * last guard, each Markdown segment is parsed again and returned as written if it still holds any
+ * of those.
  */
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmTable } from "micromark-extension-gfm-table";
-import { decodeString } from "micromark-util-decode-string";
 
 /** A run of the document: Markdown for the host's component, or text to show as written. */
 export type SkillSegment = { kind: "markdown" | "text"; text: string };
@@ -38,6 +39,7 @@ type MdNode = {
   type: string;
   position?: { start: { offset?: number }; end: { offset?: number } };
   children?: MdNode[];
+  value?: string;
   url?: string;
   title?: string | null;
   alt?: string | null;
@@ -108,6 +110,37 @@ function isEmittable(url: string): boolean {
   );
 }
 
+// The file extensions Paseo 0.13 links on their own (`assistant-file-links/extensions.ts`).
+const FILE_EXTENSIONS =
+  "astro|bash|c|cc|cjs|cpp|cs|css|cts|cxx|env|fish|go|gql|gradle|graphql|h|hpp|htm|html|ini|java|" +
+  "js|json|jsonc|jsx|kt|kts|less|lock|lua|md|mdx|mjs|mts|php|proto|py|rb|rs|sass|scss|sh|sql|" +
+  "svelte|swift|toml|ts|tsx|txt|vue|xml|yaml|yml|zsh";
+const WEB_URL = /https?:\/\/[^\s<>]*/gi;
+const FILE_LIKE = new RegExp(
+  [
+    // a file name with an extension the host knows, `x.md` or `x.md:12`
+    String.raw`\.(?:${FILE_EXTENSIONS})(?![\w\u0080-\uFFFF])`,
+    // a path that starts like one: `/x`, `./x`, `../x`, `~/x`, `C:\x`, `\\host`, `file://`
+    String.raw`(?:^|[^\w\u0080-\uFFFF@.%+~-])(?:[A-Za-z]:|\.{0,2}|~)[\\/][^\s]`,
+    // two separators in one word, `a/b/c`
+    String.raw`[^\s\\/]*[\\/][^\s\\/]*[\\/]`,
+    // one separator before a colon, `a/b:12`
+    String.raw`[\\/][^\s\\/:]*:`,
+  ].join("|"),
+  "i",
+);
+
+/**
+ * True when the host might turn some of `text` (prose, or a code span's content) into a file link.
+ * The host recognises paths in plain prose and whole code spans that look like paths, and
+ * resolves relative ones against the workspace. This is deliberately broader than the host's
+ * grammar (the tests check it against Paseo 0.13's): a false alarm only shows a block as plain
+ * text. A lone `and/or` is not a path to the host, and not to this.
+ */
+function mayLinkFile(text: string): boolean {
+  return FILE_LIKE.test(text.replace(WEB_URL, " "));
+}
+
 /** Every ASCII punctuation character escaped, so the text parses back as exactly this text. */
 function escapeText(text: string): string {
   return text.replace(/[!-/:-@[-`{-~]/g, "\\$&");
@@ -128,26 +161,10 @@ function imageLabel(alt: string | null | undefined): string {
   return `Image: ${escapeText(alt?.trim() || "image")}`;
 }
 
-// The tag grammar of Paseo's HTML conversion, which turns `<img>` and `<a>` into Markdown.
-const ATTRIBUTE = String.raw`\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>\x60]+|'[^']*'|"[^"]*"))?`;
-const TAG = String.raw`<(?:[A-Za-z][A-Za-z0-9-]*(?:${ATTRIBUTE})*\s*\/?|\/[A-Za-z][A-Za-z0-9-]*\s*)>`;
-const HTML = new RegExp(String.raw`(?<!\\)(?:<!--[\s\S]*?-->|${TAG})`, "gi");
-const ATTRIBUTE_VALUE =
-  /\s([A-Za-z_:][\w.:-]*)(?:\s*=\s*(?:([^\s"'=<>`]+)|'([^']*)'|"([^"]*)"))?/g;
-
-/** A tag's attributes, entities decoded; the first of a repeated name wins. */
-function attributes(tag: string): Map<string, string> {
-  const result = new Map<string, string>();
-  const rest = tag.replace(/^<\/?[A-Za-z][A-Za-z0-9-]*/, "");
-  for (const match of rest.matchAll(ATTRIBUTE_VALUE)) {
-    const name = match[1].toLowerCase();
-    if (!result.has(name)) result.set(name, decodeString(match[2] ?? match[3] ?? match[4] ?? ""));
-  }
-  return result;
-}
-
-function htmlAttribute(value: string): string {
-  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+function span(node: MdNode): { start: number; end: number } | null {
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  return start === undefined || end === undefined ? null : { start, end };
 }
 
 /** Collects the edits for one top-level block; `fallback` means it cannot be made safe. */
@@ -156,40 +173,43 @@ class BlockRewriter {
   fallback = false;
 
   constructor(
-    private readonly source: string,
     private readonly skillPath: string,
     private readonly definitions: ReadonlyMap<string, MdNode>,
-    // Shared across blocks like the host's own anchor stack: one entry per open `<a>`.
-    private readonly anchors: boolean[],
   ) {}
 
   visit(node: MdNode, insideLink: boolean): void {
-    const start = node.position?.start.offset;
-    const end = node.position?.end.offset;
-    if (start === undefined || end === undefined) {
+    if (this.fallback) return;
+    const at = span(node);
+    if (!at) {
       this.fallback = true;
       return;
     }
     switch (node.type) {
+      case "html":
+        // The host turns HTML into Markdown with its own rules for block boundaries, code and
+        // anchors, after this parse; what that produces is not knowable from here.
+        this.fallback = true;
+        return;
       case "code":
+        return; // a code block is copied exactly as written, and the host never links in one
       case "inlineCode":
-        return; // literal, copied exactly as written
+      case "text":
+        // The host never recognises a link inside another link.
+        if (!insideLink && mayLinkFile(node.value ?? "")) this.fallback = true;
+        return;
       case "definition":
         // References become inline links, so the definition itself has nothing left to do. One
         // without an accurate target stays visible as text, so its path can still be read.
         if (resolveDest(node.url ?? "", this.skillPath).kind === "text") this.fallback = true;
-        else this.edits.push({ start, end, text: "" });
+        else this.edits.push({ ...at, text: "" });
         return;
       case "image":
       case "imageReference":
-        this.image(node, start, end, insideLink);
+        this.image(node, at, insideLink);
         return;
       case "link":
       case "linkReference":
-        this.link(node, start, end);
-        return;
-      case "html":
-        this.html(start, end, insideLink);
+        this.link(node, at);
         return;
     }
     for (const child of node.children ?? []) this.visit(child, insideLink);
@@ -199,31 +219,25 @@ class BlockRewriter {
     return node.type.endsWith("Reference") ? this.definitions.get(node.identifier ?? "") : node;
   }
 
-  private insideAnchor(): boolean {
-    return this.anchors.includes(true);
-  }
-
-  private image(node: MdNode, start: number, end: number, insideLink: boolean) {
+  private image(node: MdNode, at: { start: number; end: number }, insideLink: boolean) {
     const label = imageLabel(node.alt);
     const target = this.target(node);
-    if (insideLink || this.insideAnchor()) {
-      this.edits.push({ start, end, text: label });
-    } else if (!target) {
+    if (insideLink) {
+      this.edits.push({ ...at, text: label });
+      return;
+    }
+    const raw = (target?.url ?? "").trim();
+    const dest = resolveDest(raw, this.skillPath);
+    if (!target || dest.kind === "text") {
       this.fallback = true;
+    } else if (dest.kind === "resolved") {
+      this.edits.push({ ...at, text: `[${label}](${formatDest(dest.dest)})` });
     } else {
-      this.edits.push({ start, end, text: this.imageLink(label, target.url ?? "") });
+      this.edits.push({ ...at, text: KEPT_SCHEMES.test(raw) ? `[${label}](${formatDest(raw)})` : label });
     }
   }
 
-  /** `[label](dest)` for an image's source, `label` when it has none to open. */
-  private imageLink(label: string, raw: string): string {
-    const dest = resolveDest(raw, this.skillPath);
-    if (dest.kind === "text") this.fallback = true;
-    if (dest.kind === "resolved") return `[${label}](${formatDest(dest.dest)})`;
-    return KEPT_SCHEMES.test(raw.trim()) ? `[${label}](${formatDest(raw.trim())})` : label;
-  }
-
-  private link(node: MdNode, start: number, end: number) {
+  private link(node: MdNode, at: { start: number; end: number }) {
     const target = this.target(node);
     const dest = target ? resolveDest(target.url ?? "", this.skillPath) : null;
     if (!target || !dest || dest.kind === "text") {
@@ -233,53 +247,17 @@ class BlockRewriter {
     const url = dest.kind === "resolved" ? dest.dest : (target.url ?? "").trim();
     const suffix = `](${formatDest(url)}${formatTitle(target.title)})`;
     const children = node.children ?? [];
-    const first = children[0]?.position?.start.offset;
-    const last = children.at(-1)?.position?.end.offset;
-    if (first === undefined || last === undefined) {
-      this.edits.push({ start, end, text: `[${suffix}` });
+    const first = children[0] && span(children[0]);
+    const last = children.at(-1) && span(children.at(-1)!);
+    if (!first || !last) {
+      this.edits.push({ ...at, text: `[${suffix}` });
       return;
     }
-    this.edits.push({ start, end: first, text: "[" }, { start: last, end, text: suffix });
+    this.edits.push(
+      { start: at.start, end: first.start, text: "[" },
+      { start: last.end, end: at.end, text: suffix },
+    );
     for (const child of children) this.visit(child, true);
-  }
-
-  /** Rewrites `<img>` and `<a>` in raw HTML, which the host would turn into Markdown. */
-  private html(start: number, end: number, insideLink: boolean) {
-    const raw = this.source.slice(start, end);
-    for (const match of raw.matchAll(HTML)) {
-      const tag = match[0];
-      if (tag.startsWith("<!--")) continue;
-      const at = start + match.index;
-      const closing = tag.startsWith("</");
-      const name = /^<\/?([\w-]+)/.exec(tag)?.[1].toLowerCase();
-      if (name === "img" && !closing) {
-        const attrs = attributes(tag);
-        const label = imageLabel(attrs.get("alt"));
-        const src = attrs.get("src");
-        const text =
-          src === undefined || insideLink || this.insideAnchor()
-            ? label
-            : this.imageLink(label, src);
-        this.edits.push({ start: at, end: at + tag.length, text });
-      } else if (name === "a" && closing) {
-        this.anchors.pop();
-      } else if (name === "a") {
-        const href = attributes(tag).get("href");
-        this.anchors.push(href !== undefined);
-        if (href === undefined) continue;
-        const dest = resolveDest(href, this.skillPath);
-        if (dest.kind === "text") {
-          this.fallback = true;
-          continue;
-        }
-        const url = dest.kind === "resolved" ? dest.dest : href.trim();
-        this.edits.push({
-          start: at,
-          end: at + tag.length,
-          text: `<a href="${htmlAttribute(url)}">`,
-        });
-      }
-    }
   }
 }
 
@@ -293,31 +271,28 @@ function applyEdits(source: string, start: number, end: number, edits: readonly 
   return out + source.slice(cursor, end);
 }
 
-/** The last guard: true when Markdown still holds something this file should have rewritten. */
+/** The last guard: true when Markdown still holds something this file should have removed. */
 function unsafe(markdown: string): boolean {
-  const check = (node: MdNode): boolean => {
+  const check = (node: MdNode, insideLink: boolean): boolean => {
     switch (node.type) {
+      case "html":
       case "image":
       case "imageReference":
       case "definition":
       case "linkReference":
         return true;
-      case "link":
-        return !isEmittable((node.url ?? "").trim());
-      case "html": {
-        const value = markdown.slice(node.position?.start.offset, node.position?.end.offset);
-        if (/<img\b/i.test(value)) return true;
-        for (const match of value.matchAll(HTML)) {
-          if (!/^<a\b/i.test(match[0])) continue;
-          const href = attributes(match[0]).get("href");
-          if (href !== undefined && !isEmittable(href.trim())) return true;
-        }
+      case "code":
         return false;
-      }
+      case "inlineCode":
+      case "text":
+        return !insideLink && mayLinkFile(node.value ?? "");
+      case "link":
+        if (!isEmittable((node.url ?? "").trim())) return true;
+        return (node.children ?? []).some((child) => check(child, true));
     }
-    return (node.children ?? []).some(check);
+    return (node.children ?? []).some((child) => check(child, insideLink));
   };
-  return check(parse(markdown));
+  return check(parse(markdown), false);
 }
 
 /**
@@ -336,14 +311,14 @@ export function prepareSkillMarkdown(body: string, skillPath: string): SkillSegm
   };
   collect(tree);
 
-  const anchors: boolean[] = [];
   const segments: SkillSegment[] = [];
   let run: { start: number; end: number; edits: Edit[] } | null = null;
+  // Top-level definitions dropped since the run's last block. Removed only if the run goes on
+  // past them; otherwise they sit outside it, so the run ends exactly where its last block does.
+  let dropped: Edit[] = [];
   const flush = () => {
-    if (!run) return;
-    // Trimmed because a dropped trailing definition leaves its blank lines behind.
-    const markdown = applyEdits(body, run.start, run.end, run.edits).trimEnd();
-    if (markdown.trim() !== "") {
+    if (run) {
+      const markdown = applyEdits(body, run.start, run.end, run.edits);
       segments.push(
         unsafe(markdown)
           ? { kind: "text", text: body.slice(run.start, run.end) }
@@ -351,22 +326,25 @@ export function prepareSkillMarkdown(body: string, skillPath: string): SkillSegm
       );
     }
     run = null;
+    dropped = [];
   };
 
   for (const block of tree.children ?? []) {
-    const start = block.position?.start.offset;
-    const end = block.position?.end.offset;
-    if (start === undefined || end === undefined) continue;
-    const rewriter = new BlockRewriter(body, skillPath, definitions, anchors);
+    const at = span(block);
+    if (!at) continue;
+    const rewriter = new BlockRewriter(skillPath, definitions);
     rewriter.visit(block, false);
     if (rewriter.fallback) {
       flush();
-      segments.push({ kind: "text", text: body.slice(start, end) });
+      segments.push({ kind: "text", text: body.slice(at.start, at.end) });
+    } else if (block.type === "definition") {
+      dropped.push(...rewriter.edits);
     } else if (run) {
-      run.end = end;
-      run.edits.push(...rewriter.edits);
+      run.end = at.end;
+      run.edits.push(...dropped, ...rewriter.edits);
+      dropped = [];
     } else {
-      run = { start, end, edits: rewriter.edits };
+      run = { ...at, edits: rewriter.edits };
     }
   }
   flush();

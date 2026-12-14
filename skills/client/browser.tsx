@@ -249,6 +249,17 @@ function SkillDetail({
 
   const styles = useMemo(() => detailStyles(theme, padding), [theme, padding]);
   const lines = detailLines(frame);
+  // Parsing a large skill takes tens of milliseconds; typing arguments re-renders this detail on
+  // every keystroke, so the segments are prepared once per body and path.
+  const body = query.data?.body;
+  const path = query.data?.path;
+  const segments = useMemo(
+    () =>
+      frame === "screen" && body !== undefined && path !== undefined
+        ? prepareSkillMarkdown(body, path)
+        : [],
+    [frame, body, path],
+  );
 
   return (
     <Frame frame={frame} theme={theme} padding={padding}>
@@ -300,7 +311,7 @@ function SkillDetail({
             </Text>
           )}
           {frame === "screen" ? (
-            prepareSkillMarkdown(query.data.body, query.data.path).map((segment, index) =>
+            segments.map((segment, index) =>
               segment.kind === "markdown" ? (
                 <Markdown key={index}>{segment.text}</Markdown>
               ) : (

@@ -35,6 +35,7 @@
     "@tanstack/react-query": "^5.102.8",
     "@types/node": "^26.5.0",
     "@types/react": "~19.2.0",
+    "htmlparser2": "12.0.0",
     "react": "19.1.0",
     "react-native": "0.81.5",
     "typescript": "^7.0.2",
@@ -43,8 +44,11 @@
   },
   "dependencies": {
     "mdast-util-from-markdown": "2.0.3",
-    "mdast-util-gfm-table": "2.0.1",
+    "mdast-util-gfm-table": "2.0.0",
+    "micromark": "4.0.2",
+    "micromark-core-commonmark": "2.0.3",
     "micromark-extension-gfm-table": "2.1.2",
+    "micromark-factory-space": "2.0.1",
     "micromark-util-decode-string": "2.0.1"
   }
 }

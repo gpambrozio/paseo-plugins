@@ -1,2 +1,5 @@
 node_modules/
 .DS_Store
+
+# Paseo source the skills tests download at test time (skills/test/paseo-markdown.ts)
+.paseo-host/

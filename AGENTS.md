@@ -97,7 +97,7 @@ Filename suffixes mean nothing, and a code module at the plugin root is a compil
 
 | Directory | Owns |
 | --- | --- |
-| `client/` | React and UI. May import only the host-provided modules: `react`, `react-native`, `@tanstack/react-query`, `zod`, `@getpaseo/plugin`, `@getpaseo/plugin/client`, `@getpaseo/plugin/client/react-native`, `@getpaseo/plugin/client/ui`. |
+| `client/` | React and UI. May import only the host-provided modules: `react`, `react-native`, `@tanstack/react-query`, `zod`, `@getpaseo/plugin`, `@getpaseo/plugin/client`, `@getpaseo/plugin/client/react-native`, `@getpaseo/plugin/client/ui`. The one exception is `skills`, whose client also bundles the Markdown parser listed in its `dependencies` (see `skills/AGENTS.md`). |
 | `server/` | Node built-ins, filesystem, subprocesses, RPC handlers. |
 | `shared/` | zod RPC contracts (`defineRpc`), settings documents (`defineSettings`), and plain values imported by both halves. No Node, no React. |
 
@@ -502,9 +502,10 @@ release would publish nothing and say nothing about it.
 Watch a merge with `gh run watch` until you trust it.
 
 **What earns a version** is what a user of the plugin can observe, which is the same bar the
-changelog entry has to clear. A dev-dependency bump earns neither: every dependency in every
-plugin is a devDependency and reaches no bundle, so there is no line worth reading and nothing
-changes for someone who re-pins.
+changelog entry has to clear. A dev-dependency bump earns neither: a devDependency reaches no
+bundle, so there is no line worth reading and nothing changes for someone who re-pins. Every
+dependency in every plugin is a devDependency except the Markdown parser `skills` ships in its
+client; moving one of those pins changes what users run and does earn a version.
 
 **The "Latest" badge is repo-wide and arbitrary.** GitHub designates exactly one non-draft,
 non-prerelease release as latest across the whole repository, and passing `--latest=false` to every

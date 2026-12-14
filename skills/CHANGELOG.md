@@ -15,19 +15,21 @@ read before you move.
   and links now draw with Paseo's own Markdown component, the one the chat uses, from
   `@getpaseo/plugin/client/ui`. The composer popover keeps its six-line plain-text preview.
 - **Remote images in a skill stay inert until you choose to load them.** A skill's text is
-  untrusted, and the Markdown component fetches images as soon as they mount. Inline images,
-  reference-style images and HTML `<img>` tags are shown as a link (`Image: alt`) that you can
-  open on purpose. Examples inside code fences and inline code are left as written.
+  untrusted, and the Markdown component fetches images as soon as they mount. Inline and
+  reference-style images are shown as a link (`Image: alt`) that you can open on purpose. Examples inside code fences and inline code are left as written. HTML is not
+  rendered: a block containing any is shown as plain text, exactly as written.
 - **Relative links and images resolve against the skill's own directory.** `references/guide.md`
   now points at the file next to the `SKILL.md`, not at a same-named file in the workspace. A
   destination that cannot be resolved accurately (absolute or protocol-relative paths, a path that
-  leaves the filesystem root, an unknown scheme) is shown as plain text instead of a link.
-- **The text is parsed with the parser Paseo uses before anything is changed.** Images, links,
-  reference definitions and HTML `<img>`/`<a>` are found by `mdast-util-from-markdown` (now a
-  runtime dependency, about 200 KB in the client bundle), so definitions inside block quotes or with
-  the destination on the next line are handled, and code blocks, indented ones included, are copied
-  exactly as written. A block whose link has no accurate target is shown as plain text, exactly as
-  written, rather than as Markdown.
+  leaves the filesystem root, an unknown scheme) is shown as plain text instead of a link. So is a
+  block with a file path in its prose or code spans, such as `references/guide.md`, which Paseo
+  would otherwise link to the workspace.
+- **The text is parsed with the parser Paseo uses before anything is changed.** Images, links and
+  reference definitions are found by `mdast-util-from-markdown` (now a runtime dependency, about
+  200 KB in the client bundle, pinned to the versions Paseo 0.13.0 ships), so definitions inside
+  block quotes or with the destination on the next line are handled, and code blocks, indented ones
+  included, are copied exactly as written. A block that cannot be shown safely as Markdown is shown
+  as plain text, exactly as written.
 - **Requires Paseo 0.13.0 or newer** (was 0.9.0), the first release whose plugin SDK exports
   `Markdown`.
 
