@@ -6,14 +6,14 @@
  * no-op for an idle agent), and plugin code runs unsandboxed next to the
  * daemon, so that is the way in. Likewise the SDK can title a workspace but
  * not rename a project, and nothing in the plugin API says where the plugin
- * is installed, which `paseo plugin ls` does. `herald` deletes its helpers the same way; the lookup
- * below is the same one.
+ * is installed, which `paseo plugin ls` does.
  */
-import { spawn } from "node:child_process";
-import { access, constants } from "node:fs/promises";
+import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
+import { access, constants, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 
+import { windowsPath } from "./windows-path";
 import { paseoHome } from "./data-dir";
 
 /** Where an install puts the binary, for a daemon started with a bare PATH. */
@@ -35,15 +35,22 @@ let cliLookup: Promise<string | null> | null = null;
  * usual install directories are the fallback for a daemon that does not.
  */
 async function findCli(): Promise<string | null> {
-  const onPath = (process.env.PATH ?? "").split(delimiter).filter((dir) => dir !== "");
   const shipped = process.env.PASEO_CLI?.trim();
+  const windows = process.platform === "win32";
+  const onPath = windows ? windowsPath(process.env) : (process.env.PATH ?? "").split(delimiter).filter(Boolean);
+  const dirs = windows ? onPath : [...onPath, join(homedir(), ".local", "bin"), ...EXTRA_CLI_DIRS];
+  const names = windows ? ["paseo.exe", "paseo.cmd", "paseo.bat"] : ["paseo"];
   const candidates = [
     ...(shipped === undefined || shipped === "" ? [] : [shipped]),
-    ...[...onPath, join(homedir(), ".local", "bin"), ...EXTRA_CLI_DIRS].map((dir) => join(dir, "paseo")),
+    ...dirs.flatMap((dir) => names.map((name) => join(dir, name))),
   ];
   for (const candidate of candidates) {
     try {
-      await access(candidate, constants.X_OK);
+      if (windows) {
+        if (!/\.(exe|cmd|bat)$/i.test(candidate) || !(await stat(candidate)).isFile()) continue;
+      } else {
+        await access(candidate, constants.X_OK);
+      }
       return candidate;
     } catch {
       // Not in this directory; try the next one.
@@ -58,17 +65,41 @@ function paseoCli(): Promise<string | null> {
   return cliLookup;
 }
 
-function spawnCli(cli: string, args: string[], timeoutMs: number): Promise<CliResult> {
+// Paseo 0.16 caret-escapes even inside quoted paths, where cmd treats the carets
+// literally. Expand the whole line once so %NAME% in a path or argument stays
+// literal too. Keep quotes paired through both cmd and the launcher's %*.
+function launch(cli: string, args: string[]) {
+  const stdio: ["ignore", "pipe", "pipe"] = ["ignore", "pipe", "pipe"];
+  if (process.platform !== "win32" || !/\.(cmd|bat)$/i.test(cli)) {
+    return spawnProcess(cli, args, { stdio, shell: false });
+  }
+  const line = [cli, ...args].map((word) => {
+    if (/[\r\n]/.test(word)) throw new Error("A Windows batch argument cannot contain a newline.");
+    const escaped = word.replace(/(\\*)"/g, '$1$1""').replace(/\\+$/, "$&$&");
+    return '"' + escaped + '"';
+  }).join(" ");
+  return spawnProcess(process.env.ComSpec || "cmd.exe", ["/d", "/v:off", "/s", "/c", '"%FIRSTMATE_CLI_LINE%"'], {
+    stdio,
+    shell: false,
+    windowsVerbatimArguments: true,
+    env: { ...process.env, FIRSTMATE_CLI_LINE: line },
+  });
+}
+
+export function spawnCli(cli: string, args: string[], timeoutMs: number): Promise<CliResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cli, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = launch(cli, args);
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
+      void terminateProcess(child).catch((error) => {
+        console.error("[firstmate] could not stop the CLI process tree:", error);
+        child.kill("SIGKILL");
+      });
       reject(new Error(`paseo ${args[0] ?? ""} did not finish within ${timeoutMs / 1000} seconds`));
     }, timeoutMs);
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+    child.stdout!.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+    child.stderr!.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
     child.on("error", (error) => {
       clearTimeout(timer);
       reject(error);

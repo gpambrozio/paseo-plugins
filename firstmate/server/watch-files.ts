@@ -5,7 +5,7 @@
  * A watch is any file directly in `watches/` whose name is letters, digits, `.`, `_` and `-`, does not
  * start with a dot and does not end in `.md` (the folder's README). It declares its schedule in a
  * comment in its first lines — `# schedule: 0,30 9-17 * * 1-5`, or `//` or `--` for languages that comment
- * that way — and it has to be executable, since it is run as it is, by its `#!` line. A file that
+ * that way. POSIX requires execute bits and Windows needs a usable `#!` interpreter. A file that
  * fails any of that is still listed, as invalid with the reason, and never run.
  *
  * **The plugin's own watches** (`BUILT_IN_WATCHES`) start as their namesakes in `templates/watches/`,
@@ -61,7 +61,24 @@ export function scheduleLine(text: string): string | null {
   return null;
 }
 
-async function readHead(path: string): Promise<string> {
+/** Windows has no kernel shebang handler. Use a native interpreter, never a shell command line. */
+export function windowsInterpreter(head: string): [string, ...string[]] | null {
+  const line = head.split(/[\r\n]/, 1)[0] ?? "";
+  if (!line.startsWith("#!")) return null;
+  const raw = line.slice(2).trim();
+  const spec = raw.replace(/^\/usr\/bin\/env(?:\s+-S)?(?:\s+|$)/, "");
+  const match = /^(?:"([^"]+)"|([^\s"]+))((?:\s+[^\s"']+)*)$/.exec(spec);
+  if (!match) return null;
+  // /bin/sh and /usr/bin/python3 name programs on the daemon's PATH on Windows.
+  const command = (match[1] ?? match[2] ?? "").replace(/^\/(?:usr\/)?bin\//, "");
+  if (!command || command.startsWith("-") || /\.(?:cmd|bat)$/i.test(command)) return null;
+  if (raw !== spec && /^[A-Za-z_][A-Za-z0-9_]*=/.test(command)) return null;
+  const executable = /\.exe$/i.test(command) ? command : command + ".exe";
+  const flags = match[3]?.trim();
+  return flags ? [executable, ...flags.split(/\s+/)] : [executable];
+}
+
+export async function readHead(path: string): Promise<string> {
   const handle = await open(path, "r");
   try {
     const buffer = Buffer.alloc(HEADER_BYTES);
@@ -87,10 +104,10 @@ async function readWatch(directory: string, name: string): Promise<WatchFile> {
   });
   if (!NAME.test(name)) return invalid("its name may have only letters, digits, dots, dashes and underscores");
   let head: string;
-  let mode: number;
+  let mode: number | undefined;
   try {
     head = await readHead(path);
-    ({ mode } = await stat(path));
+    if (process.platform !== "win32") ({ mode } = await stat(path));
   } catch (error) {
     return invalid(`it could not be read: ${describe(error)}`);
   }
@@ -104,8 +121,11 @@ async function readWatch(directory: string, name: string): Promise<WatchFile> {
   } catch (error) {
     return invalid(`its schedule cannot be read: ${describe(error)}`, scheduleText);
   }
-  if ((mode & 0o111) === 0) return invalid("it is not executable (chmod +x)", scheduleText);
+  if (mode !== undefined && (mode & 0o111) === 0) return invalid("it is not executable (chmod +x)", scheduleText);
   if (!head.startsWith("#!")) return invalid("it has no #! line saying what runs it", scheduleText);
+  if (process.platform === "win32" && !windowsInterpreter(head)) {
+    return invalid("it needs a #! line naming a Windows interpreter", scheduleText);
+  }
   return { name, path, scheduleText, schedule, invalid: null };
 }
 
@@ -201,6 +221,6 @@ export async function seedWatches(home: string): Promise<void> {
     const template = await readTemplate(watch.template);
     if (!assessBuiltIn(await readOptional(path), template).rewrite) continue;
     await writeFile(path, copyOf(template), "utf8");
-    await chmod(path, 0o755);
+    if (process.platform !== "win32") await chmod(path, 0o755);
   }
 }

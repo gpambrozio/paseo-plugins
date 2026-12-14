@@ -1,6 +1,6 @@
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -57,7 +57,7 @@ describe("listDirectory", () => {
     const outside = await mkdtemp(join(tmpdir(), "firstmate-outside-"));
     tempDirs.push(outside);
     await writeFile(join(outside, "secret.txt"), "no");
-    await symlink(outside, join(dir, "escape"));
+    await symlink(outside, join(dir, "escape"), "junction");
     await expect(listDirectory(dir, "escape")).rejects.toThrow(/outside the home/);
     await expect(readTextFile(dir, "escape/secret.txt")).rejects.toThrow(/outside the home/);
   });
@@ -157,6 +157,8 @@ describe("writeTextFile", () => {
     await chmod(script, 0o755);
     await chmod(join(dir, "data", "backlog.md"), 0o640);
 
+    const scriptMode = (await stat(script)).mode;
+    const backlogMode = (await stat(join(dir, "data", "backlog.md"))).mode;
     const opened = await readTextFile(dir, "watches/demo");
     await writeTextFile(dir, {
       path: "watches/demo",
@@ -165,12 +167,12 @@ describe("writeTextFile", () => {
       force: false,
     });
     expect(await readFile(script, "utf8")).toContain("echo two");
-    expect((await stat(script)).mode & 0o777).toBe(0o755);
+    expect((await stat(script)).mode).toBe(scriptMode);
     expect((await listWatches(dir))[0]).toMatchObject({ name: "demo", invalid: null });
 
     const backlog = await readTextFile(dir, "data/backlog.md");
     await writeTextFile(dir, { path: "data/backlog.md", content: "x", expectedModifiedMs: backlog.modifiedMs, force: false });
-    expect((await stat(join(dir, "data", "backlog.md"))).mode & 0o777).toBe(0o640);
+    expect((await stat(join(dir, "data", "backlog.md"))).mode).toBe(backlogMode);
 
     // A new file gets the default, which is never executable.
     await writeTextFile(dir, { path: "watches/new", content: "#!/bin/sh\n", expectedModifiedMs: null, force: false });
@@ -212,15 +214,16 @@ describe("findFiles", () => {
     const outside = await mkdtemp(join(tmpdir(), "firstmate-outside-"));
     tempDirs.push(outside);
     await writeFile(join(outside, "secret.md"), "secret");
-    await symlink(join(outside, "secret.md"), join(dir, "data", "link.md"));
-    await symlink(outside, join(dir, "elsewhere"));
+    // A directory junction needs no Windows developer privileges.
+    if (process.platform !== "win32") await symlink(join(outside, "secret.md"), join(dir, "data", "link.md"));
+    await symlink(outside, join(dir, "elsewhere"), "junction");
     const found = await findFiles(dir, [
       "../secret.md",
       "data/../../secret.md",
       join(outside, "secret.md"),
       "data/link.md",
       "elsewhere/secret.md",
-      `${dir}/../${outside.split("/").pop() ?? ""}/secret.md`,
+      `${dir}/../${basename(outside)}/secret.md`,
     ]);
     expect(found).toEqual({});
   });

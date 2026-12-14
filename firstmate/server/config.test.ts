@@ -141,12 +141,13 @@ describe("the first mate's home", () => {
   });
 
   it("leaves a configured home alone, and still moves the old default one out", async () => {
-    await legacyConfig({ home: "/Users/captain/firstmate", mateAgentId: "mate" });
+    const configured = join(tmpdir(), "captain", "firstmate");
+    await legacyConfig({ home: configured, mateAgentId: "mate" });
     await legacyHome();
 
     migrateLegacyFiles();
 
-    expect(resolveHome(await readFirstmateConfig())).toBe("/Users/captain/firstmate");
+    expect(resolveHome(await readFirstmateConfig())).toBe(configured);
     expect(await readFile(join(pluginDir(), "home", "AGENTS.md"), "utf8")).toBe("charter");
   });
 
