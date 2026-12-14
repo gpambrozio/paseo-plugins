@@ -40,5 +40,8 @@
     "typescript": "^7.0.2",
     "vitest": "^5.0.0",
     "zod": "^4.5.4"
+  },
+  "overrides": {
+    "glob": "^14.0.6"
   }
 }
