@@ -14,7 +14,7 @@ describe.runIf(process.platform === "win32")("Windows Paseo launcher", () => {
   });
 
   async function fixture() {
-    dir = await mkdtemp(join(tmpdir(), "Paseo & (tools) %TEMP% "));
+    dir = await mkdtemp(join(tmpdir(), "Paseo; & (tools) %TEMP% "));
     const cli = join(dir, "paseo.cmd");
     vi.stubEnv("PASEO_HOME", dir);
     vi.stubEnv("PASEO_CLI", cli);

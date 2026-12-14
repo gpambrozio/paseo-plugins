@@ -73,7 +73,7 @@ async function setup() {
   const home = join(root, "home");
   // PATH is only these, so no real gh on the machine can answer: `bin` has the stand-in and node,
   // `noGh` has node alone.
-  const bin = join(root, "bin");
+  const bin = join(root, process.platform === "win32" ? "tools; archive" : "bin");
   const noGh = join(root, "no-gh");
   const state = join(root, "state");
   await Promise.all([mkdir(join(home, "data"), { recursive: true }), mkdir(bin), mkdir(noGh), mkdir(state)]);
@@ -125,7 +125,7 @@ async function setup() {
     return runWatchScript(join(home, "watches", "pr-watch"), {
       cwd: home,
       env: {
-        PATH: process.platform === "win32" ? `"${path}"` : path,
+        ...(process.platform === "win32" ? { path: `"${path}"` } : { PATH: path }),
         FIRSTMATE_HOME: home,
         FIRSTMATE_BACKLOG: join(home, "data", "backlog.md"),
         FIRSTMATE_WATCH_NAME: "pr-watch",
@@ -223,8 +223,9 @@ describe("pr-watch", () => {
     const { answer, run, state, home } = await setup();
     const urls = [1, 2, 3, 4, 5, 6].map((n) => `https://github.com/someone/lib/pull/${n}`);
     await writeFile(join(home, "data", "backlog.md"), `## In flight\n${urls.map((url) => `- [ ] x ${url}`).join("\n")}\n`, "utf8");
-    // Include startup of the Windows gh.exe fixture in the budget for the first batch.
-    const budgetMs = process.platform === "win32" ? 1500 : 400;
+    // The initial gh api user can itself take over 1.5 s on a cold Windows run.
+    // Keep every PR reply slower than the whole budget, regardless of startup.
+    const budgetMs = process.platform === "win32" ? 3500 : 400;
     await answer(Object.fromEntries(urls.map((url) => [url, pull({ delayMs: budgetMs + 400 })])));
     const budget = { FIRSTMATE_PR_WATCH_BUDGET_MS: String(budgetMs) };
     const saved = async () => JSON.parse(await readFile(join(state, "prs.json"), "utf8")).prs as Record<string, { seen?: boolean }>;

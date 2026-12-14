@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as windows from "./windows-watch";
+import { windowsPath } from "./windows-path";
 import { runWatchScript, type RunOptions, type RunResult } from "./watch-run";
 import {
   MAX_MESSAGE_CHARS,
@@ -157,15 +159,14 @@ describe("WatchRunner", () => {
     });
 
     const first = instance.tick(MINUTE);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
     expect((await instance.summaries())[1]).toMatchObject({ name: "slow", running: true });
     await instance.tick(new Date(2026, 8, 25, 10, 6));
     expect(runs).toHaveLength(1);
     release(ok(""));
     await first;
     const third = instance.tick(new Date(2026, 8, 25, 10, 7));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(runs).toHaveLength(2);
+    await vi.waitFor(() => expect(runs).toHaveLength(2));
     release(ok(""));
     await third;
   });
@@ -464,6 +465,10 @@ describe("clip", () => {
   });
 });
 
+it("reads quoted semicolons and mixed-case PATH keys from a copied environment", () => {
+  expect(windowsPath({ pAtH: ';"C:\\Tools;Archive";;D:\\bin;' })).toEqual(["C:\\Tools;Archive", "D:\\bin"]);
+});
+
 describe("runWatchScript", () => {
   async function real(body: string, interpreter = "/usr/bin/env node"): Promise<string> {
     const dir = await tempDir();
@@ -473,6 +478,41 @@ describe("runWatchScript", () => {
     return path;
   }
   const options = { cwd: tmpdir(), env: { PATH: process.env.PATH }, timeoutMs: 5000, maxOutputBytes: 1000, maxErrorBytes: 20 };
+
+  const diagnostic = { ...options, traceWindows: true, maxErrorBytes: 4000 };
+
+  // Keep a cold supervisor's startup budget separate from the bounds after stop.
+  const setupMs = process.platform === "win32" ? 5000 : 0;
+
+  async function ready(file: string, run: Promise<RunResult>, controller: AbortController): Promise<string> {
+    let ended: RunResult | undefined;
+    void run.then((result) => { ended = result; });
+    const deadline = Date.now() + setupMs;
+    while (!ended && Date.now() < deadline) {
+      const text = await readFile(file, "utf8").catch(() => "");
+      if (text) return text;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    controller.abort();
+    throw new Error("No fixture PID before exit or setup deadline: " + JSON.stringify(await run));
+  }
+
+  it.runIf(process.platform === "win32")("reports native startup stages and promptly releases an ordinary watch", async () => {
+    const path = await real('console.log("done")');
+    const start = Date.now();
+    const result = await runWatchScript(path, { ...diagnostic, timeoutMs: setupMs + 2000 });
+    const elapsed = Date.now() - start;
+    const stages = Object.fromEntries(result.stderr.trim().split(/\r?\n/).map((line) => {
+      const [stage, timestamp] = line.split(" ");
+      return [stage, Number(timestamp) - start];
+    }));
+    process.stdout.write("Windows watch stages (ms) " + JSON.stringify({ stages, elapsed, code: result.code }) + "\n");
+    expect(result, JSON.stringify(result)).toMatchObject({ stdout: "done\n", code: 0, timedOut: false });
+    expect(Object.keys(stages).slice(0, 6)).toEqual(["setup", "add-type", "compiled", "assigned", "started", "exited=0"]);
+    expect(Object.keys(stages).at(-1)).toBe("active=1");
+    expect(stages.started).toBeLessThan(setupMs);
+    expect(elapsed - stages.started).toBeLessThan(2000);
+  }, 9000);
 
   it("returns what the script printed, its exit code and the end of its stderr", async () => {
     const path = await real('console.log("out"); console.error("0123456789012345678901234567890 end"); process.exitCode = 3');
@@ -495,13 +535,13 @@ describe("runWatchScript", () => {
       });
       console.log(child.pid);
     `);
-    const result = await runWatchScript(path, { ...options, timeoutMs: 1500, killGraceMs: 200 });
-    expect(result.stdout.trim()).toMatch(/^\d+$/);
+    const result = await runWatchScript(path, { ...diagnostic, timeoutMs: setupMs + 1500, killGraceMs: 200 });
+    expect(result.stdout.trim(), JSON.stringify(result)).toMatch(/^\d+$/);
     if (process.platform === "win32") expect(() => process.kill(Number(result.stdout), 0)).toThrow();
     expect(result.timedOut).toBe(true);
     expect(result.code).toBeNull();
-    expect(Date.now() - started).toBeLessThan(5000);
-  });
+    expect(Date.now() - started).toBeLessThan(process.platform === "win32" ? setupMs + 3500 : 5000);
+  }, setupMs + 5000);
 
   it.runIf(process.platform === "win32")("stops a child with closed pipes on plugin shutdown", async () => {
     const pidFile = join(await tempDir(), "child.pid");
@@ -513,14 +553,45 @@ describe("runWatchScript", () => {
     `, `"${process.execPath}"`);
     const controller = new AbortController();
     const run = runWatchScript(path, {
-      ...options, env: { ...options.env, PID_FILE: pidFile }, signal: controller.signal,
+      ...diagnostic, timeoutMs: setupMs + 3000, env: { ...options.env, PID_FILE: pidFile }, signal: controller.signal,
     });
-    const pid = await vi.waitFor(async () => Number(await readFile(pidFile, "utf8")), { timeout: 3000 });
-    expect(pid).toBeGreaterThan(0);
+    const pid = Number(await ready(pidFile, run, controller));
     controller.abort();
+    expect(pid).toBeGreaterThan(0);
     expect(await run).toMatchObject({ timedOut: false, code: null, spawnError: null });
     await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
-  });
+  }, 9000);
+
+  it.runIf(process.platform === "win32").each(["timeout", "shutdown"])(
+    "settles on %s during lookup and ignores a late interpreter",
+    async (reason) => {
+      const path = await real("throw Error('unexpected launch')");
+      let release!: (exe: string) => void;
+      const pending = new Promise<string>((resolve) => { release = resolve; });
+      const lookup = vi.spyOn(windows, "resolveInterpreter").mockReturnValueOnce(pending);
+      const launch = vi.spyOn(windows, "windowsWatch");
+      const controller = new AbortController();
+      const run = runWatchScript(path, {
+        ...options, timeoutMs: reason === "timeout" ? 300 : 5000, signal: controller.signal,
+      });
+      try {
+        await vi.waitFor(() => expect(lookup).toHaveBeenCalled());
+        if (reason === "shutdown") controller.abort();
+        let result: RunResult | undefined;
+        void run.then((value) => { result = value; });
+        await vi.waitFor(() => expect(result).toMatchObject({ code: null, timedOut: reason === "timeout" }));
+        release(process.execPath);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(launch).not.toHaveBeenCalled();
+      } finally {
+        controller.abort();
+        release(process.execPath);
+        await run;
+        lookup.mockRestore();
+        launch.mockRestore();
+      }
+    },
+  );
 
   it.runIf(process.platform === "win32")("stops during setup without launching the script", async () => {
     const controller = new AbortController();
@@ -542,22 +613,27 @@ describe("runWatchScript", () => {
       `);
       const controller = new AbortController();
       const start = Date.now();
-      const timeoutMs = reason === "timeout" ? 3000 : 15000;
+      const timeoutMs = reason === "timeout" ? setupMs + 1500 : 15000;
       const run = runWatchScript(path, {
-        ...options, env: { ...options.env, PIDS: file }, timeoutMs, signal: controller.signal,
+        ...diagnostic, env: { ...options.env, PIDS: file }, timeoutMs, signal: controller.signal,
       });
       let pid = 0;
       try {
-        const ids = await vi.waitFor(async () => JSON.parse(await readFile(file, "utf8")), { timeout: 2500 });
+        const ids = JSON.parse(await ready(file, run, controller));
         pid = ids[1];
         await vi.waitFor(() => expect(() => process.kill(ids[0], 0)).toThrow());
         process.kill(pid, 0);
-        if (reason === "shutdown") controller.abort();
         const deadline = reason === "shutdown" ? Date.now() : start + timeoutMs;
+        if (reason === "shutdown") controller.abort();
         await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: deadline + 1500 - Date.now() });
         pid = 0;
-        expect(await run).toMatchObject({ timedOut: reason === "timeout", code: null, spawnError: null });
-        expect(Date.now()).toBeLessThan(deadline + 2000);
+        const deathMs = Date.now() - deadline;
+        expect(deathMs).toBeLessThan(1500);
+        const result = await run;
+        const settledByMs = Date.now() - deadline;
+        expect(result).toMatchObject({ timedOut: reason === "timeout", code: null, spawnError: null });
+        expect(settledByMs).toBeLessThan(2000);
+        process.stdout.write("Parent-first cleanup " + JSON.stringify({ reason, deathMs, settledByMs }) + "\n");
       } finally {
         controller.abort();
         if (pid) {
@@ -565,7 +641,7 @@ describe("runWatchScript", () => {
         }
         await run;
       }
-    }, 8000,
+    }, 11000,
   );
 
   it.runIf(process.platform !== "win32")("kills a child ignoring SIGTERM with closed pipes after the grace period", async () => {

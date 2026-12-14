@@ -59,8 +59,10 @@ async function main() {
   let executable = "gh";
   if (process.platform === "win32") {
     const { statSync } = await import("node:fs");
-    executable = (process.env.PATH ?? "").split(";")
-      .map((dir) => dir.replace(/^"(.*)"$/, "$1"))
+    // As in server/windows-path.ts, split only outside quotes. process.env on Windows
+    // already looks up PATH case-insensitively in this standalone Node process.
+    const dirs = process.env.PATH?.match(/(?:[^";]|"[^"]*")+/g) ?? [];
+    executable = dirs.map((dir) => dir.replaceAll('"', ""))
       .filter(Boolean)
       .map((dir) => resolve(dir, "gh.exe"))
       .find((path) => {
