@@ -32,6 +32,11 @@ entries there exist because a reviewer proved the code was wrong about the real 
 
 ## Gotchas
 
+- **`skills` is the one plugin with runtime `dependencies`.** `client/skill-markdown.ts` parses a
+  skill's `SKILL.md` with `mdast-util-from-markdown` and GFM tables, pinned to the versions Paseo's
+  own Markdown component uses, because rewriting the raw text with patterns kept disagreeing with
+  the host's parse. Keep them in step with Paseo's `packages/app/package.json` when raising
+  `requirements.paseo`, and never import the types-only `mdast` package from reachable code.
 - **The plugin id is `skills`, not `paseo-skills`.** `paseo plugin init` took it from the directory
   basename, and the folder was renamed when this moved into `paseo-plugins`. Every CLI command uses
   `skills`.

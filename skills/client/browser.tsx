@@ -300,7 +300,16 @@ function SkillDetail({
             </Text>
           )}
           {frame === "screen" ? (
-            <Markdown>{prepareSkillMarkdown(query.data.body, query.data.path)}</Markdown>
+            prepareSkillMarkdown(query.data.body, query.data.path).map((segment, index) =>
+              segment.kind === "markdown" ? (
+                <Markdown key={index}>{segment.text}</Markdown>
+              ) : (
+                // Shown exactly as written and never as a link: see `client/skill-markdown.ts`.
+                <Text key={index} style={styles.body} selectable>
+                  {segment.text}
+                </Text>
+              ),
+            )
           ) : (
             <Text style={styles.body} numberOfLines={lines.body}>
               {query.data.body}

@@ -22,6 +22,12 @@ read before you move.
   now points at the file next to the `SKILL.md`, not at a same-named file in the workspace. A
   destination that cannot be resolved accurately (absolute or protocol-relative paths, a path that
   leaves the filesystem root, an unknown scheme) is shown as plain text instead of a link.
+- **The text is parsed with the parser Paseo uses before anything is changed.** Images, links,
+  reference definitions and HTML `<img>`/`<a>` are found by `mdast-util-from-markdown` (now a
+  runtime dependency, about 200 KB in the client bundle), so definitions inside block quotes or with
+  the destination on the next line are handled, and code blocks, indented ones included, are copied
+  exactly as written. A block whose link has no accurate target is shown as plain text, exactly as
+  written, rather than as Markdown.
 - **Requires Paseo 0.13.0 or newer** (was 0.9.0), the first release whose plugin SDK exports
   `Markdown`.
 

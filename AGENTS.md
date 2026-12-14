@@ -308,9 +308,11 @@ Every plugin here publishes to npm under the `@gpambrozio` scope as `@gpambrozio
 how Paseo 0.9 installs them: the daemon writes a throwaway `package.json`, runs `npm install
 --ignore-scripts --legacy-peer-deps --omit=dev`, and loads the plugin out of `node_modules`. **That
 means `devDependencies` and `peerDependencies` are never installed on a user's machine, and npm
-lifecycle scripts never run.** Everything these plugins import at runtime the host provides, so
-every dependency is a devDependency and `dependencies` stays empty; anything moved into
-`dependencies` is downloaded onto every user's daemon for nothing.
+lifecycle scripts never run.** Almost everything these plugins import at runtime the host
+provides, so a dependency is a devDependency and `dependencies` stays empty unless the client
+really ships the package; anything moved into `dependencies` without a runtime import is downloaded
+onto every user's daemon for nothing. The one exception is `skills`, which bundles the CommonMark
+parser Paseo itself uses (see `skills/AGENTS.md`).
 
 `files` in each `package.json` is what ships — the manifest, the two entries, `client/`, `server/`,
 `shared/`, the changelog, minus `**/*.test.ts`; `firstmate` adds `templates/`, the files it writes into
