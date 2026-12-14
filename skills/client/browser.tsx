@@ -14,6 +14,7 @@ import {
 import type { z } from "zod";
 
 import { invocationText, sendInvocation } from "./invoke";
+import { prepareSkillMarkdown } from "./skill-markdown";
 import { useSkillsQuery } from "./skills-query";
 import { readSkill, ReportedSkillSchema, SkillEntrySchema } from "../shared/skills";
 
@@ -299,7 +300,7 @@ function SkillDetail({
             </Text>
           )}
           {frame === "screen" ? (
-            <Markdown>{query.data.body}</Markdown>
+            <Markdown>{prepareSkillMarkdown(query.data.body, query.data.path)}</Markdown>
           ) : (
             <Text style={styles.body} numberOfLines={lines.body}>
               {query.data.body}
