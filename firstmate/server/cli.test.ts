@@ -49,10 +49,17 @@ describe.runIf(process.platform === "win32")("Windows Paseo launcher", () => {
   it("finds paseo.cmd before a Unix shim on PATH", async () => {
     await fixture();
     vi.stubEnv("PASEO_CLI", undefined);
-    vi.stubEnv("PATH", dir);
+    vi.stubEnv("PATH", `"${dir}"`);
     await writeFile(join(dir, "paseo"), "#!/bin/sh\n");
     const { pluginDirectory } = await import("./cli");
     expect(await pluginDirectory("firstmate")).toBe(process.cwd());
+  });
+
+  it.each(["\r", "\n"])("rejects batch arguments containing %j", async (newline) => {
+    const cli = await fixture();
+    const { spawnCli } = await import("./cli");
+    await expect(spawnCli(cli, ["stop", "a" + newline + "b"], 2000)).rejects.toThrow(/newline/);
+    await expect(stat(join(dir, "args"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("terminates the process behind a timed-out launcher", async () => {

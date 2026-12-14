@@ -13,6 +13,7 @@ import { access, constants, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 
+import { windowsPath } from "./windows-path";
 import { paseoHome } from "./data-dir";
 
 /** Where an install puts the binary, for a daemon started with a bare PATH. */
@@ -34,9 +35,9 @@ let cliLookup: Promise<string | null> | null = null;
  * usual install directories are the fallback for a daemon that does not.
  */
 async function findCli(): Promise<string | null> {
-  const onPath = (process.env.PATH ?? "").split(delimiter).filter((dir) => dir !== "");
   const shipped = process.env.PASEO_CLI?.trim();
   const windows = process.platform === "win32";
+  const onPath = windows ? windowsPath(process.env) : (process.env.PATH ?? "").split(delimiter).filter(Boolean);
   const dirs = windows ? onPath : [...onPath, join(homedir(), ".local", "bin"), ...EXTRA_CLI_DIRS];
   const names = windows ? ["paseo.exe", "paseo.cmd", "paseo.bat"] : ["paseo"];
   const candidates = [

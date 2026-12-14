@@ -82,6 +82,10 @@ async function setup() {
     // execFile("gh", ["api" | "pr", ...]) needs a real .exe. Use Node as gh.exe
     // so the first argument selects the corresponding fixture script in cwd.
     const nodeAt = (path: string) => link(process.execPath, path).catch(() => copyFile(process.execPath, path));
+    // A bare launch would run these home-local copies instead of the PATH fixtures.
+    for (const name of ["node.exe", "gh.exe"]) {
+      await copyFile(join(process.env.SystemRoot!, "System32", "hostname.exe"), join(home, name));
+    }
     await nodeAt(join(bin, "gh.exe"));
     for (const command of ["api", "pr"]) {
       await writeFile(join(home, command), FAKE_GH);
@@ -121,7 +125,7 @@ async function setup() {
     return runWatchScript(join(home, "watches", "pr-watch"), {
       cwd: home,
       env: {
-        PATH: path,
+        PATH: process.platform === "win32" ? `"${path}"` : path,
         FIRSTMATE_HOME: home,
         FIRSTMATE_BACKLOG: join(home, "data", "backlog.md"),
         FIRSTMATE_WATCH_NAME: "pr-watch",
@@ -186,7 +190,7 @@ describe("pr-watch", () => {
 
     result = await run();
     expect(result).toMatchObject({ code: 0, stdout: "" });
-  });
+  }, 20_000); // Three Windows supervisor launches.
 
   it("prints every piece of GitHub text quoted and escaped, so none of it reads as the script's own words", async () => {
     const { answer, run } = await setup();
@@ -264,7 +268,7 @@ describe("pr-watch", () => {
     expect(none.code).toBe(1);
     expect(none.stderr).toContain("gh could not read any of the backlog's pull requests");
     expect(none.stderr).toContain("HTTP 401");
-  });
+  }, 30_000); // Six Windows supervisor launches.
 
   it("fails with a sentence when gh is not there, and is silent with no pull requests", async () => {
     const { run, home, noGh } = await setup();

@@ -12,7 +12,15 @@ import {
   scheduleLine,
   seedWatches,
   watchFingerprint,
+  windowsInterpreter,
 } from "./watch-files";
+
+it("distinguishes Windows interpreter paths from env assignments", () => {
+  const exe = "C:\\Tools\\SDK=stable\\node.exe";
+  expect(windowsInterpreter('#!"' + exe + '" --no-warnings')).toEqual([exe, "--no-warnings"]);
+  expect(windowsInterpreter("#!/usr/bin/env -S KEY=value node")).toBeNull();
+  expect(windowsInterpreter("#!/usr/bin/env node --flag=value")).toEqual(["node.exe", "--flag=value"]);
+});
 
 const tempDirs: string[] = [];
 afterEach(async () => {

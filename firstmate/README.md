@@ -232,7 +232,10 @@ crontab style, in the daemon's local time.
 
 On Windows, use a native interpreter on the daemon's PATH. For example, start a JavaScript watch
 with `#!/usr/bin/env node` followed by `// schedule: 0 9 * * 1-5`. The built-in PR watch needs
-`node.exe` and `gh.exe`. Windows ignores Unix execute bits.
+`node.exe` and `gh.exe`. Windows ignores Unix execute bits. Each Windows run uses the system Windows
+PowerShell and its `Add-Type` command to create a Job Object before starting the interpreter.
+If policy blocks this step, the watch fails to start. Timeout and shutdown stop the whole job,
+including descendants that outlive the script.
 
 `watches/README.md` in the home has the details: the schedule syntax, and what a script is given to find
 the home, the backlog, and a folder of its own to remember what it has already reported. Until you edit

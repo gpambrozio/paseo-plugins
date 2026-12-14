@@ -65,12 +65,14 @@ export function scheduleLine(text: string): string | null {
 export function windowsInterpreter(head: string): [string, ...string[]] | null {
   const line = head.split(/[\r\n]/, 1)[0] ?? "";
   if (!line.startsWith("#!")) return null;
-  const spec = line.slice(2).trim().replace(/^\/usr\/bin\/env(?:\s+-S)?(?:\s+|$)/, "");
+  const raw = line.slice(2).trim();
+  const spec = raw.replace(/^\/usr\/bin\/env(?:\s+-S)?(?:\s+|$)/, "");
   const match = /^(?:"([^"]+)"|([^\s"]+))((?:\s+[^\s"']+)*)$/.exec(spec);
   if (!match) return null;
   // /bin/sh and /usr/bin/python3 name programs on the daemon's PATH on Windows.
   const command = (match[1] ?? match[2] ?? "").replace(/^\/(?:usr\/)?bin\//, "");
-  if (!command || command.startsWith("-") || /=|\.(?:cmd|bat)$/i.test(command)) return null;
+  if (!command || command.startsWith("-") || /\.(?:cmd|bat)$/i.test(command)) return null;
+  if (raw !== spec && /^[A-Za-z_][A-Za-z0-9_]*=/.test(command)) return null;
   const executable = /\.exe$/i.test(command) ? command : command + ".exe";
   const flags = match[3]?.trim();
   return flags ? [executable, ...flags.split(/\s+/)] : [executable];

@@ -467,7 +467,7 @@ describe("clip", () => {
 describe("runWatchScript", () => {
   async function real(body: string, interpreter = "/usr/bin/env node"): Promise<string> {
     const dir = await tempDir();
-    const path = join(dir, "script & (test)");
+    const path = join(dir, "script & (test)=stable");
     await writeFile(path, `#!${interpreter}\n${body}\n`, "utf8");
     await chmod(path, 0o755);
     return path;
@@ -521,6 +521,52 @@ describe("runWatchScript", () => {
     expect(await run).toMatchObject({ timedOut: false, code: null, spawnError: null });
     await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
   });
+
+  it.runIf(process.platform === "win32")("stops during setup without launching the script", async () => {
+    const controller = new AbortController();
+    const path = await real("throw Error('unexpected launch')");
+    const run = runWatchScript(path, { ...options, signal: controller.signal });
+    controller.abort();
+    expect(await run).toMatchObject({ code: null, spawnError: "the plugin stopped" });
+  });
+
+  it.runIf(process.platform === "win32").each(["timeout", "shutdown"])(
+    "kills a pipe holder after its parent exits on %s",
+    async (reason) => {
+      const file = join(await tempDir(), "pids");
+      const path = await real(`
+        const child = require("node:child_process").spawn(process.execPath,
+          ["-e", "setTimeout(() => {}, 20000)"], { detached: true, stdio: "inherit" });
+        require("node:fs").writeFileSync(process.env.PIDS, JSON.stringify([process.pid, child.pid]));
+        process.exit(0);
+      `);
+      const controller = new AbortController();
+      const start = Date.now();
+      const timeoutMs = reason === "timeout" ? 3000 : 15000;
+      const run = runWatchScript(path, {
+        ...options, env: { ...options.env, PIDS: file }, timeoutMs, signal: controller.signal,
+      });
+      let pid = 0;
+      try {
+        const ids = await vi.waitFor(async () => JSON.parse(await readFile(file, "utf8")), { timeout: 2500 });
+        pid = ids[1];
+        await vi.waitFor(() => expect(() => process.kill(ids[0], 0)).toThrow());
+        process.kill(pid, 0);
+        if (reason === "shutdown") controller.abort();
+        const deadline = reason === "shutdown" ? Date.now() : start + timeoutMs;
+        await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: deadline + 1500 - Date.now() });
+        pid = 0;
+        expect(await run).toMatchObject({ timedOut: reason === "timeout", code: null, spawnError: null });
+        expect(Date.now()).toBeLessThan(deadline + 2000);
+      } finally {
+        controller.abort();
+        if (pid) {
+          try { process.kill(pid); } catch { /* already gone */ }
+        }
+        await run;
+      }
+    }, 8000,
+  );
 
   it.runIf(process.platform !== "win32")("kills a child ignoring SIGTERM with closed pipes after the grace period", async () => {
     const dir = await tempDir();

@@ -1,5 +1,5 @@
 /**
- * Windows runs the interpreter named by the script and stops its tree through Paseo. POSIX runs
+ * Windows runs the interpreter named by the script and owns its tree in a job. POSIX runs
  * the script in its own process group. On timeout or plugin shutdown, the
  * group gets SIGTERM and, after the grace period, SIGKILL whatever has happened in between: the script
  * exiting on SIGTERM does not mean a child that ignores it, and has let go of the pipes, is gone too.
@@ -7,7 +7,8 @@
  * What it prints is kept up to a cap and read to the end regardless, so a chatty script never blocks on
  * a full pipe; stderr is kept as its last lines, which is where an error usually is.
  */
-import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
+import { spawnProcess } from "@getpaseo/plugin/server";
+import { resolveInterpreter, windowsWatch } from "./windows-watch";
 import { readHead, windowsInterpreter } from "./watch-files";
 
 export interface RunOptions {
@@ -53,23 +54,23 @@ export async function runWatchScript(path: string, options: RunOptions): Promise
   if (options.signal?.aborted) return failed("the plugin stopped");
   let child: ReturnType<typeof spawnProcess>;
   try {
-    let command = path;
-    let args: string[] = [];
     if (windows) {
       const interpreter = windowsInterpreter(await readHead(path));
-      // A stop during the read will not be replayed to a listener added after spawning.
-      if (options.signal?.aborted) return failed("the plugin stopped");
       if (!interpreter) return failed("it needs a #! line naming a Windows interpreter");
-      [command, ...args] = interpreter;
-      args.push(path);
+      const [name, ...flags] = interpreter;
+      const exe = await resolveInterpreter(name, options);
+      // A stop during lookup will not be replayed to a listener added after spawning.
+      if (options.signal?.aborted) return failed("the plugin stopped");
+      child = windowsWatch(exe, flags, path, options);
+    } else {
+      child = spawnProcess(path, [], {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: true,
+        shell: false,
+      });
     }
-    child = spawnProcess(command, args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: !windows,
-      shell: false,
-    });
   } catch (error) {
     return failed(String(error));
   }
@@ -88,11 +89,8 @@ export async function runWatchScript(path: string, options: RunOptions): Promise
       if (stopping) return;
       stopping = true;
       if (windows) {
-        void terminateProcess(child).catch((error) => {
-          console.error("[firstmate] could not stop the watch process tree:", error);
-          child.kill("SIGKILL");
-          finish(null);
-        });
+        // Closing the owner's process handle table kills every member of its job.
+        child.kill("SIGKILL");
         return;
       }
       killGroup(child.pid, "SIGTERM");
