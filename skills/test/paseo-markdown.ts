@@ -3,13 +3,13 @@
  *
  * `client/skill-markdown.ts` is only right if Paseo, given its output, finds no image to load and
  * nothing to link into the workspace. Rather than model that, the tests run Paseo's code: the
- * files below are downloaded from the commit the `v0.13.0` tag points at, checked against their
- * SHA-256, and cached in `skills/.paseo-host/` (ignored by git). They are fetched, not committed,
- * so this repository carries no copy of Paseo's source. The only change made to them is pointing
- * their `@/` imports at each other.
+ * files in `paseo-0.13.0/` are copied unchanged from the commit the `v0.13.0` tag points at (see
+ * its README and LICENSE), so the tests need no network. Each is checked against its SHA-256
+ * here, then written to `skills/.paseo-host/` (ignored by git) with its `@/` imports pointed at
+ * each other, the only change made to them.
  *
- * The first run needs the network; later runs use the cache. Raising `requirements.paseo` means
- * moving `COMMIT` and the hashes to that release.
+ * Raising `requirements.paseo` means replacing those files and moving `COMMIT` and the hashes to
+ * that release.
  */
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -35,7 +35,9 @@ const ALIASES: Readonly<Record<string, string>> = {
   '"@/utils/path"': '"../utils/path"',
 };
 
-const CACHE = join(dirname(fileURLToPath(import.meta.url)), "..", ".paseo-host", COMMIT);
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ORIGINALS = join(HERE, "paseo-0.13.0", "src");
+const CACHE = join(HERE, "..", ".paseo-host", COMMIT, "src");
 
 export type PreparedMarkdown = {
   images: { source: string }[];
@@ -43,41 +45,36 @@ export type PreparedMarkdown = {
   render(): string;
 };
 
+export type FileLinkClassification = { kind: string } | null;
+
 export type PaseoMarkdown = {
   prepareMarkdownSource(source: string, workspaceRoot?: string): PreparedMarkdown;
+  /** How Paseo classifies a whole code span's text; anything but `external` is a file link. */
+  classifyAssistantFileLink(
+    value: string,
+    options?: { workspaceRoot?: string },
+  ): FileLinkClassification;
 };
 
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-async function original(path: string, hash: string): Promise<string> {
-  const cached = join(CACHE, "original", path);
-  try {
-    const text = await readFile(cached, "utf8");
-    if (sha256(text) === hash) return text;
-  } catch {
-    // not cached yet
-  }
-  const url = `https://raw.githubusercontent.com/getpaseo/paseo/${COMMIT}/packages/app/src/${path}`;
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Fetching Paseo's ${path} failed: HTTP ${response.status}`);
-  const text = await response.text();
-  if (sha256(text) !== hash) throw new Error(`Paseo's ${path} does not match its pinned SHA-256`);
-  await mkdir(dirname(cached), { recursive: true });
-  await writeFile(cached, text);
-  return text;
-}
-
 /** Paseo 0.13.0's `prepareMarkdownSource`, exactly as the app runs it. */
 export async function loadPaseoMarkdown(): Promise<PaseoMarkdown> {
   for (const [path, hash] of Object.entries(FILES)) {
-    let text = await original(path, hash);
+    let text = await readFile(join(ORIGINALS, path), "utf8");
+    if (sha256(text) !== hash) throw new Error(`Paseo's ${path} does not match its pinned SHA-256`);
     for (const [from, to] of Object.entries(ALIASES)) text = text.replaceAll(from, to);
-    const target = join(CACHE, "src", path);
+    const target = join(CACHE, path);
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, text);
   }
-  const entry = pathToFileURL(join(CACHE, "src", "components/markdown/source.ts")).href;
-  return (await import(/* @vite-ignore */ entry)) as PaseoMarkdown;
+  const load = (path: string) => import(/* @vite-ignore */ pathToFileURL(join(CACHE, path)).href);
+  const source = await load("components/markdown/source.ts");
+  const parse = await load("assistant-file-links/parse.ts");
+  return {
+    prepareMarkdownSource: source.prepareMarkdownSource,
+    classifyAssistantFileLink: parse.classifyAssistantFileLink,
+  };
 }
