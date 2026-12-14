@@ -481,8 +481,11 @@ describe("runWatchScript", () => {
 
   const diagnostic = { ...options, traceWindows: true, maxErrorBytes: 4000 };
 
-  // Keep a cold supervisor's startup budget separate from the bounds after stop.
-  const setupMs = process.platform === "win32" ? 5000 : 0;
+  // Keep a cold supervisor's startup budget separate from the bounds after stop. A cold start on a
+  // hosted windows-latest runner takes about 5 s, mostly PowerShell's Add-Type compiling the job
+  // code, and has been seen at 5.3 s; 15 s gives that triple headroom while still failing a hang.
+  // Every readiness wait and outer test timeout that covers setup derives from this one value.
+  const setupMs = process.platform === "win32" ? 15_000 : 0;
 
   async function ready(file: string, run: Promise<RunResult>, controller: AbortController): Promise<string> {
     let ended: RunResult | undefined;
@@ -512,7 +515,7 @@ describe("runWatchScript", () => {
     expect(Object.keys(stages).at(-1)).toBe("active=1");
     expect(stages.started).toBeLessThan(setupMs);
     expect(elapsed - stages.started).toBeLessThan(2000);
-  }, 9000);
+  }, setupMs + 4000);
 
   it("returns what the script printed, its exit code and the end of its stderr", async () => {
     const path = await real('console.log("out"); console.error("0123456789012345678901234567890 end"); process.exitCode = 3');
@@ -560,7 +563,7 @@ describe("runWatchScript", () => {
     expect(pid).toBeGreaterThan(0);
     expect(await run).toMatchObject({ timedOut: false, code: null, spawnError: null });
     await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
-  }, 9000);
+  }, setupMs + 4000);
 
   it.runIf(process.platform === "win32").each(["timeout", "shutdown"])(
     "settles on %s during lookup and ignores a late interpreter",
@@ -613,7 +616,7 @@ describe("runWatchScript", () => {
       `);
       const controller = new AbortController();
       const start = Date.now();
-      const timeoutMs = reason === "timeout" ? setupMs + 1500 : 15000;
+      const timeoutMs = reason === "timeout" ? setupMs + 1500 : setupMs + 10_000;
       const run = runWatchScript(path, {
         ...diagnostic, env: { ...options.env, PIDS: file }, timeoutMs, signal: controller.signal,
       });
@@ -641,7 +644,7 @@ describe("runWatchScript", () => {
         }
         await run;
       }
-    }, 11000,
+    }, setupMs + 6000,
   );
 
   it.runIf(process.platform !== "win32")("kills a child ignoring SIGTERM with closed pipes after the grace period", async () => {
