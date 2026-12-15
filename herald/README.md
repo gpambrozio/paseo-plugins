@@ -6,7 +6,9 @@ When an agent asks a question, pauses for permission, wants a plan approved, fin
 fails, Herald has a small helper agent write one spoken sentence about it — what is being asked and
 the choices, or what was done and whether anything is left — and the Paseo app on your desk speaks
 it. A **Herald** panel in the sidebar lists every agent waiting on you with that sentence. Tap a row
-to open that session, or the speaker beside its title to hear the sentence again. The Herald row in
+to open that session, or the speaker beside its title to hear the sentence again. Press **⌘F**
+(**Ctrl+F** on Linux/Windows) or click the search icon in the header to find and step through text
+across the panel's cards. The Herald row in
 the sidebar counts who is waiting; tap the number for a quick list, and pick one to jump to its card.
 
 ![The Herald panel: three finished agents, each headed by its workspace title with a speaker icon
