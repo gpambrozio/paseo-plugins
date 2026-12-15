@@ -26,7 +26,7 @@ read before you move.
   backticked dot name such as `.gitignore` or `config/.editorconfig`, which Paseo would otherwise
   link to the workspace. A path between typographic or CJK quotes (`“README.md”`) counts too. A
   reference definition that such a plain-text block uses stays visible as plain text, so its
-  destination can still be read.
+  destination can still be read. A backticked dot name starting with punctuation (`config/.「設定」`) is shown as written too.
 - **The text is parsed with the parser Paseo uses before anything is changed.** Images, links and
   reference definitions are found by `mdast-util-from-markdown` (now a runtime dependency, about
   200 KB in the client bundle, pinned to the versions Paseo 0.13.0 ships), so definitions inside

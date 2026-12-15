@@ -442,6 +442,11 @@ describe("text the host would link into the workspace is shown as plain text", (
       ".x:12",
       "...args",
       ".then",
+      "config/.「設定」",
+      // Paseo takes any name that starts with a dot, so punctuation right after it counts too.
+      ..."‘’“”…、。〃〈〉《》「」『』【】〔〕〖〗〘〙〚〛〜〝〞〟！＂＃＄％＆＇（）＊＋，－．／：；＜＝＞？＠［＼］＾＿｀｛｜｝～｟｠｡｢｣､･"
+        .split("")
+        .map((mark) => `a/.${mark}x`),
     ];
     for (const token of tokens) {
       // Paseo 0.13's own classification of the whole code span: a file in the workspace.

@@ -147,8 +147,9 @@ const FILE_LIKE = new RegExp(
 );
 // A name starting with a dot at the start of a code span, after a space, a separator or an
 // opening quote or bracket: `.gitignore`, `config/.editorconfig`, `.git/`, `...args`. Paseo
-// links a whole code span like that whatever its extension; it does not link them in prose.
-const DOT_NAME = new RegExp(String.raw`(?:^|[\s\\/"'\x60(\[{<${BOUNDARY}])\.[^\s${BOUNDARY}]`);
+// links a whole code span like that whatever its extension; it does not link them in prose. Any
+// character may follow the dot, punctuation included: `config/.「設定」` is a file to Paseo 0.13.
+const DOT_NAME = new RegExp(String.raw`(?:^|[\s\\/"'\x60(\[{<${BOUNDARY}])\.\S`);
 
 /**
  * True when the host might turn some of `text` (prose, or with `code` a code span's content) into
