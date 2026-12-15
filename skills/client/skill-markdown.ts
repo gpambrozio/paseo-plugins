@@ -197,8 +197,6 @@ class BlockRewriter {
   constructor(
     private readonly skillPath: string,
     private readonly definitions: ReadonlyMap<string, MdNode>,
-    /** Identifiers whose definitions a plain-text segment uses, so they stay visible. */
-    private readonly shown: ReadonlySet<string>,
   ) {}
 
   visit(node: MdNode, insideLink: boolean): void {
@@ -226,11 +224,9 @@ class BlockRewriter {
       case "definition":
         // References become inline links, so the definition itself has nothing left to do. One
         // without an accurate target stays visible as text, so its path can still be read, and
-        // so does one a plain-text segment refers to, which has no other way to show it.
-        if (
-          resolveDest(node.url ?? "", this.skillPath).kind === "text" ||
-          this.shown.has(node.identifier ?? "")
-        ) {
+        // so does one a plain-text segment refers to (see `prepareSkillMarkdown`), which has no
+        // other way to show it.
+        if (resolveDest(node.url ?? "", this.skillPath).kind === "text") {
           this.fallback = true;
         } else {
           this.edits.push({ ...at, text: "" });
@@ -357,25 +353,20 @@ function lineStart(text: string, offset: number): number {
   return at === 0 || text[at - 1] === "\n" || text[at - 1] === "\r" ? at : offset;
 }
 
+/** A top-level block: its edits, or `text` when it is shown as written. */
+type Block = { node: MdNode; start: number; end: number; edits: Edit[]; text: boolean };
 type Run = { start: number; end: number; edits: Edit[]; codes: string[]; blocks: MdNode[] };
 
 /**
- * One pass over the top-level blocks, with the definitions in `shown` kept visible. Returns the
- * segments and the identifiers the plain-text segments refer to.
+ * One pass over the top-level blocks. Returns the segments and the blocks of the Markdown runs
+ * that failed the last guard and are shown as written.
  */
 function segment(
   body: string,
-  tree: MdNode,
-  skillPath: string,
-  definitions: ReadonlyMap<string, MdNode>,
-  shown: ReadonlySet<string>,
-): { segments: SkillSegment[]; references: Set<string> } {
+  blocks: readonly Block[],
+): { segments: SkillSegment[]; failed: MdNode[] } {
   const segments: SkillSegment[] = [];
-  const references = new Set<string>();
-  const asText = (start: number, end: number, blocks: readonly MdNode[]) => {
-    segments.push({ kind: "text", text: body.slice(start, end) });
-    for (const block of blocks) collectReferences(block, definitions, references);
-  };
+  const failed: MdNode[] = [];
   let run: Run | null = null;
   const flush = () => {
     if (run) {
@@ -384,7 +375,8 @@ function segment(
       // Copied code must come out exactly as the reader sees it in the skill: same blocks, same
       // spans, same whitespace. Anything else, or anything unsafe, is shown as written.
       if (unsafe(parsed) || codeValues(parsed).join("\0") !== run.codes.join("\0")) {
-        asText(run.start, run.end, run.blocks);
+        segments.push({ kind: "text", text: body.slice(run.start, run.end) });
+        failed.push(...run.blocks);
       } else {
         segments.push({ kind: "markdown", text: markdown });
       }
@@ -392,31 +384,34 @@ function segment(
     run = null;
   };
 
-  for (const block of tree.children ?? []) {
-    const at = span(block);
-    if (!at) continue;
-    const start = lineStart(body, at.start);
-    const rewriter = new BlockRewriter(skillPath, definitions, shown);
-    rewriter.visit(block, false);
-    if (rewriter.fallback) {
+  for (const block of blocks) {
+    if (block.text) {
       flush();
-      asText(start, at.end, [block]);
-    } else if (block.type === "definition") {
+      segments.push({ kind: "text", text: body.slice(block.start, block.end) });
+    } else if (block.node.type === "definition") {
       // Dropped. The run ends here rather than closing over the gap, which could join the
       // blocks on either side (two indented code examples would become one).
       flush();
     } else if (run) {
-      run.end = at.end;
-      run.edits.push(...rewriter.edits);
-      codeValues(block, run.codes);
-      run.blocks.push(block);
+      run.end = block.end;
+      run.edits.push(...block.edits);
+      codeValues(block.node, run.codes);
+      run.blocks.push(block.node);
     } else {
-      run = { start, end: at.end, edits: rewriter.edits, codes: codeValues(block), blocks: [block] };
+      const { start, end, edits, node } = block;
+      run = { start, end, edits: [...edits], codes: codeValues(node), blocks: [node] };
     }
   }
   flush();
-  return { segments, references };
+  return { segments, failed };
 }
+
+/**
+ * Full passes allowed after the first. A pass after the first runs only when a Markdown run that
+ * failed the last guard refers to a definition in a block still shown as Markdown; past this,
+ * the whole body is shown as written rather than parsed again and again.
+ */
+const MAX_EXTRA_PASSES = 3;
 
 /**
  * The segments to render, in order. `skillPath` is the path of the skill's `SKILL.md`.
@@ -426,21 +421,59 @@ function segment(
 export function prepareSkillMarkdown(body: string, skillPath: string): SkillSegment[] {
   const tree = parse(body);
   const definitions = new Map<string, MdNode>();
-  const collect = (node: MdNode) => {
-    if (node.type === "definition" && node.identifier && !definitions.has(node.identifier)) {
-      definitions.set(node.identifier, node);
+  /** The top-level blocks holding a definition of each identifier. */
+  const holders = new Map<string, Block[]>();
+  const blocks: Block[] = [];
+  const collect = (node: MdNode, block: Block | null) => {
+    if (node.type === "definition" && node.identifier) {
+      if (!definitions.has(node.identifier)) definitions.set(node.identifier, node);
+      if (block) holders.set(node.identifier, [...(holders.get(node.identifier) ?? []), block]);
     }
-    node.children?.forEach(collect);
+    for (const child of node.children ?? []) collect(child, block);
   };
-  collect(tree);
-
-  // Showing a definition can turn the block holding it into text, which may refer to more
-  // definitions; the set only grows, so this ends after at most one pass per definition.
-  let shown = new Set<string>();
-  for (;;) {
-    const { segments, references } = segment(body, tree, skillPath, definitions, shown);
-    const missing = [...references].filter((identifier) => !shown.has(identifier));
-    if (missing.length === 0) return segments;
-    shown = new Set([...shown, ...missing]);
+  for (const node of tree.children ?? []) {
+    const at = span(node);
+    const block: Block | null = at
+      ? { node, start: lineStart(body, at.start), end: at.end, edits: [], text: false }
+      : null;
+    if (block) blocks.push(block);
+    collect(node, block);
   }
+  for (const block of blocks) {
+    const rewriter = new BlockRewriter(skillPath, definitions);
+    rewriter.visit(block.node, false);
+    block.edits = rewriter.edits;
+    block.text = rewriter.fallback;
+  }
+
+  // Every definition a plain-text block refers to is shown as written, which turns the block
+  // holding it into text too, and that block may refer to more definitions. The queue visits
+  // each block once as it turns, so a chain of them costs no more than the blocks themselves.
+  const shown = new Set<string>();
+  const show = (nodes: readonly MdNode[]): boolean => {
+    let changed = false;
+    const queue = [...nodes];
+    for (let node = queue.pop(); node; node = queue.pop()) {
+      const references = new Set<string>();
+      collectReferences(node, definitions, references);
+      for (const identifier of references) {
+        if (shown.has(identifier)) continue;
+        shown.add(identifier);
+        for (const holder of holders.get(identifier) ?? []) {
+          if (holder.text) continue;
+          holder.text = changed = true;
+          queue.push(holder.node);
+        }
+      }
+    }
+    return changed;
+  };
+  show(blocks.filter((block) => block.text).map((block) => block.node));
+
+  // A Markdown run that fails the last guard is text as well, and only a full pass finds those.
+  for (let pass = 0; pass <= MAX_EXTRA_PASSES; pass++) {
+    const { segments, failed } = segment(body, blocks);
+    if (!show(failed)) return segments;
+  }
+  return [{ kind: "text", text: body }];
 }

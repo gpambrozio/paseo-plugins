@@ -1,10 +1,25 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmTable } from "micromark-extension-gfm-table";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { loadPaseoMarkdown } from "../test/paseo-markdown";
 import { prepareSkillMarkdown, type SkillSegment } from "./skill-markdown";
+
+/** How much Markdown has been parsed, to check the work bound rather than the wall time. */
+const parsed = vi.hoisted(() => ({ calls: 0, characters: 0 }));
+vi.mock("mdast-util-from-markdown", async (importOriginal) => {
+  const original = await importOriginal<typeof import("mdast-util-from-markdown")>();
+  const fromMarkdown = original.fromMarkdown as (value: string, ...rest: unknown[]) => unknown;
+  return {
+    ...original,
+    fromMarkdown: (value: string, ...rest: unknown[]) => {
+      parsed.calls++;
+      parsed.characters += value.length;
+      return fromMarkdown(value, ...rest);
+    },
+  };
+});
 
 /** Paseo 0.13.0's own `prepareMarkdownSource`, downloaded and hash-checked (see the helper). */
 const paseo = await loadPaseoMarkdown();
@@ -605,6 +620,28 @@ describe("a plain-text block keeps the definitions it refers to visible", () => 
       { kind: "text", text: "[b]: two.md" },
       { kind: "markdown", text: "The end." },
     ]);
+  });
+
+  it("follows a long chain of them in work linear in the document", () => {
+    // Each quote becomes text only once the one before it does; nothing may parse the rest of the
+    // document again per link of the chain.
+    const n = 200;
+    const quotes = Array.from(
+      { length: n },
+      (_, i) => `> [d${i}]: ${i}.md\n>\n> See [it][d${i + 1}].`,
+    );
+    const paragraph = "Open `SKILL.md` and [it][d0].";
+    const last = `[d${n}]: end.md`;
+    const body = [paragraph, ...quotes, last, "The end."].join("\n\n");
+    parsed.calls = 0;
+    parsed.characters = 0;
+    expect(segments(body)).toEqual([
+      ...[paragraph, ...quotes, last].map((text) => ({ kind: "text", text })),
+      { kind: "markdown", text: "The end." },
+    ]);
+    // The document once, then each Markdown segment once.
+    expect(parsed.calls).toBeLessThanOrEqual(2);
+    expect(parsed.characters).toBeLessThanOrEqual(body.length + "The end.".length);
   });
 
   it("still drops a definition only Markdown segments use", () => {
