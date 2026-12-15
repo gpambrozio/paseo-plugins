@@ -376,7 +376,7 @@ function segment(
       // spans, same whitespace. Anything else, or anything unsafe, is shown as written.
       if (unsafe(parsed) || codeValues(parsed).join("\0") !== run.codes.join("\0")) {
         segments.push({ kind: "text", text: body.slice(run.start, run.end) });
-        failed.push(...run.blocks);
+        for (const block of run.blocks) failed.push(block);
       } else {
         segments.push({ kind: "markdown", text: markdown });
       }
@@ -394,7 +394,7 @@ function segment(
       flush();
     } else if (run) {
       run.end = block.end;
-      run.edits.push(...block.edits);
+      for (const edit of block.edits) run.edits.push(edit);
       codeValues(block.node, run.codes);
       run.blocks.push(block.node);
     } else {
@@ -427,7 +427,11 @@ export function prepareSkillMarkdown(body: string, skillPath: string): SkillSegm
   const collect = (node: MdNode, block: Block | null) => {
     if (node.type === "definition" && node.identifier) {
       if (!definitions.has(node.identifier)) definitions.set(node.identifier, node);
-      if (block) holders.set(node.identifier, [...(holders.get(node.identifier) ?? []), block]);
+      if (block) {
+        const list = holders.get(node.identifier);
+        if (list) list.push(block);
+        else holders.set(node.identifier, [block]);
+      }
     }
     for (const child of node.children ?? []) collect(child, block);
   };

@@ -7,7 +7,12 @@ import { loadPaseoMarkdown } from "../test/paseo-markdown";
 import { prepareSkillMarkdown, type SkillSegment } from "./skill-markdown";
 
 /** How much Markdown has been parsed, to check the work bound rather than the wall time. */
-const parsed = vi.hoisted(() => ({ calls: 0, characters: 0 }));
+const parsed = vi.hoisted(() => ({
+  calls: 0,
+  characters: 0,
+  /** From this call on, the parsed text gains a code block, so a run fails its last guard. */
+  corruptFrom: Infinity,
+}));
 vi.mock("mdast-util-from-markdown", async (importOriginal) => {
   const original = await importOriginal<typeof import("mdast-util-from-markdown")>();
   const fromMarkdown = original.fromMarkdown as (value: string, ...rest: unknown[]) => unknown;
@@ -16,7 +21,8 @@ vi.mock("mdast-util-from-markdown", async (importOriginal) => {
     fromMarkdown: (value: string, ...rest: unknown[]) => {
       parsed.calls++;
       parsed.characters += value.length;
-      return fromMarkdown(value, ...rest);
+      const corrupt = parsed.calls >= parsed.corruptFrom;
+      return fromMarkdown(corrupt ? `${value}\n\n\`\`\`\nx\n\`\`\`` : value, ...rest);
     },
   };
 });
@@ -649,6 +655,55 @@ describe("a plain-text block keeps the definitions it refers to visible", () => 
       { kind: "markdown", text: `See [the checklist](${DIR}/references/checklist.md).` },
     ]);
   });
+});
+
+describe("work bounds on the synchronous path", () => {
+  it("indexes repeated definition labels without copying the holder list per definition", () => {
+    // Array copies (spreads) iterate their source, so the iteration steps count them. The same
+    // document with a distinct label per definition is the baseline: same blocks, no repeats.
+    const steps = (body: string) => {
+      const original = Array.prototype[Symbol.iterator];
+      let count = 0;
+      Array.prototype[Symbol.iterator] = function (this: unknown[]) {
+        const iterator = original.call(this) as IterableIterator<unknown>;
+        return {
+          next: () => {
+            count++;
+            return iterator.next();
+          },
+          [Symbol.iterator]() {
+            return this;
+          },
+        } as IterableIterator<unknown>;
+      } as typeof original;
+      try {
+        return { list: segments(body), count };
+      } finally {
+        Array.prototype[Symbol.iterator] = original;
+      }
+    };
+    for (const n of [32, 200]) {
+      const same = Array.from({ length: n }, (_, i) => `[a]: ${i}.md`);
+      const distinct = Array.from({ length: n }, (_, i) => `[a${i}]: ${i}.md`);
+      const repeated = steps(`See [it][a].\n\n${same.join("\n\n")}`);
+      const baseline = steps(`See [it][a0].\n\n${distinct.join("\n\n")}`);
+      expect(repeated.list).toEqual([{ kind: "markdown", text: `See [it](${DIR}/0.md).` }]);
+      expect(repeated.count, `${n} definitions of one label`).toBeLessThanOrEqual(
+        baseline.count + 2 * n,
+      );
+    }
+  });
+
+  it("returns the plain-text fallback for a run too large to pass as call arguments", () => {
+    const body = Array.from({ length: 200_000 }, () => "x").join("\n\n");
+    // The first parse reads the document; the run's own parse then fails the code guard.
+    parsed.corruptFrom = parsed.calls + 2;
+    try {
+      expect(segments(body)).toEqual([{ kind: "text", text: body }]);
+    } finally {
+      parsed.corruptFrom = Infinity;
+    }
+  }, 120_000);
 });
 
 describe("code is copied exactly as written", () => {
