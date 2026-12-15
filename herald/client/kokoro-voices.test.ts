@@ -19,7 +19,7 @@ import {
 describe("Kokoro voice loading in Settings", () => {
   const dirs: string[] = [];
 
-  afterEach(async () => {
+  afterEach(async function () {
     await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
@@ -48,7 +48,7 @@ describe("Kokoro voice loading in Settings", () => {
     return { calls, fetchVoices };
   }
 
-  it("does not invoke kokoro when visiting Settings with say or web selected", async () => {
+  it("does not invoke kokoro when visiting Settings with say or web selected", async function () {
     const stub = await writeKokoroStub('echo \'{"voices":["am_michael","af_heart"]}\'');
     const { calls, fetchVoices } = makeFetcher({ KOKORO_BIN: stub.bin });
     const controller = createKokoroVoiceController();
@@ -75,7 +75,7 @@ describe("Kokoro voice loading in Settings", () => {
     expect(kokoroSourceLabel(second.kokoro)).toBe("Local Kokoro (kokoro)");
   });
 
-  it("reports missing executable separately and skips voice enumeration", async () => {
+  it("reports missing executable separately and skips voice enumeration", async function () {
     const dir = await mkdtemp(join(tmpdir(), "herald-settings-missing-"));
     dirs.push(dir);
     const { calls, fetchVoices } = makeFetcher({ KOKORO_BIN: join(dir, "missing-kokoro") });
@@ -96,7 +96,7 @@ describe("Kokoro voice loading in Settings", () => {
     ]);
   });
 
-  it("loads voices once kokoro is selected and caches them across Settings visits", async () => {
+  it("loads voices once kokoro is selected and caches them across Settings visits", async function () {
     const stub = await writeKokoroStub('echo \'{"voices":["am_michael","bf_emma"]}\'');
     const { fetchVoices } = makeFetcher({ KOKORO_BIN: stub.bin });
     const controller = createKokoroVoiceController();
@@ -122,7 +122,7 @@ describe("Kokoro voice loading in Settings", () => {
     expect(await readFile(stub.log, "utf8")).toBe("voices --json\n");
   });
 
-  it("keeps kokoro marked installed on setup errors, avoids retry on reopen, and allows explicit reload", async () => {
+  it("keeps kokoro marked installed on setup errors, avoids retry on reopen, and allows explicit reload", async function () {
     let setupDone = false;
     const controller = createKokoroVoiceController();
     let invocations = 0;
