@@ -1,5 +1,5 @@
 import { type PluginHostProps, useAgent, usePaseo, useRpc } from "@getpaseo/plugin/client";
-import { copyText, useToast } from "@getpaseo/plugin/client/react-native";
+import { Markdown, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -14,6 +14,7 @@ import {
 import type { z } from "zod";
 
 import { invocationText, sendInvocation } from "./invoke";
+import { prepareSkillMarkdown } from "./skill-markdown";
 import { useSkillsQuery } from "./skills-query";
 import { readSkill, ReportedSkillSchema, SkillEntrySchema } from "../shared/skills";
 
@@ -248,6 +249,17 @@ function SkillDetail({
 
   const styles = useMemo(() => detailStyles(theme, padding), [theme, padding]);
   const lines = detailLines(frame);
+  // Parsing a large skill takes tens of milliseconds; typing arguments re-renders this detail on
+  // every keystroke, so the segments are prepared once per body and path.
+  const body = query.data?.body;
+  const path = query.data?.path;
+  const segments = useMemo(
+    () =>
+      frame === "screen" && body !== undefined && path !== undefined
+        ? prepareSkillMarkdown(body, path)
+        : [],
+    [frame, body, path],
+  );
 
   return (
     <Frame frame={frame} theme={theme} padding={padding}>
@@ -298,9 +310,22 @@ function SkillDetail({
               command.
             </Text>
           )}
-          <Text style={styles.body} numberOfLines={lines.body}>
-            {query.data.body}
-          </Text>
+          {frame === "screen" ? (
+            segments.map((segment, index) =>
+              segment.kind === "markdown" ? (
+                <Markdown key={index}>{segment.text}</Markdown>
+              ) : (
+                // Shown exactly as written and never as a link: see `client/skill-markdown.ts`.
+                <Text key={index} style={styles.body} selectable>
+                  {segment.text}
+                </Text>
+              ),
+            )
+          ) : (
+            <Text style={styles.body} numberOfLines={lines.body}>
+              {query.data.body}
+            </Text>
+          )}
         </>
       )}
     </Frame>

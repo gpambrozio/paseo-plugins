@@ -7,6 +7,35 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-skills` and tagged here, so a version is something to install and a line to
 read before you move.
 
+## [0.5.0] — 2026-12-13
+
+### Changed
+
+- **The Skills tab renders a skill's `SKILL.md` as Markdown.** Headings, lists, code blocks, tables
+  and links now draw with Paseo's own Markdown component, the one the chat uses, from
+  `@getpaseo/plugin/client/ui`. The composer popover keeps its six-line plain-text preview.
+- **Remote images in a skill stay inert until you choose to load them.** A skill's text is
+  untrusted, and the Markdown component fetches images as soon as they mount. Inline and
+  reference-style images are shown as a link (`Image: alt`) that you can open on purpose. Examples inside code fences and inline code are left as written. HTML is not
+  rendered: a block containing any is shown as plain text, exactly as written.
+- **Relative links and images resolve against the skill's own directory.** `references/guide.md`
+  now points at the file next to the `SKILL.md`, not at a same-named file in the workspace. A
+  destination that cannot be resolved accurately (absolute or protocol-relative paths, a path that
+  leaves the filesystem root, an unknown scheme) is shown as plain text instead of a link. So is a
+  block with a file path in its prose or code spans, such as `references/guide.md`, or a
+  backticked dot name such as `.gitignore` or `config/.editorconfig`, which Paseo would otherwise
+  link to the workspace. A path between typographic or CJK quotes (`“README.md”`) counts too. A
+  reference definition that such a plain-text block uses stays visible as plain text, so its
+  destination can still be read. A backticked dot name starting with punctuation (`config/.「設定」`) is shown as written too.
+- **The text is parsed with the parser Paseo uses before anything is changed.** Images, links and
+  reference definitions are found by `mdast-util-from-markdown` (now a runtime dependency, about
+  200 KB in the client bundle, pinned to the versions Paseo 0.13.0 ships), so definitions inside
+  block quotes or with the destination on the next line are handled, and code blocks, indented ones
+  included, are copied exactly as written, with the same indentation and the same number of blocks.
+  A block that cannot be shown safely as Markdown is shown as plain text, exactly as written.
+- **Requires Paseo 0.13.0 or newer** (was 0.9.0), the first release whose plugin SDK exports
+  `Markdown`.
+
 ## [0.4.0] — 2026-10-01
 
 ### Added

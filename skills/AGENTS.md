@@ -32,6 +32,20 @@ entries there exist because a reviewer proved the code was wrong about the real 
 
 ## Gotchas
 
+- **`skills` is the one plugin with runtime `dependencies`.** `client/skill-markdown.ts` parses a
+  skill's `SKILL.md` with `mdast-util-from-markdown` and GFM tables, because rewriting the raw text
+  with patterns kept disagreeing with the host's parse. The parser packages, `micromark` and its
+  tokenizers included, are pinned exactly to what Paseo 0.13.0's `package-lock.json` resolves
+  (`mdast-util-gfm-table` 2.0.0, `micromark` 4.0.2, …): a user's install ignores this folder's
+  lockfile, so only a direct exact pin fixes a transitive parser version. When raising
+  `requirements.paseo`, re-check every pin against that release's lockfile and move `COMMIT` and the
+  hashes in `test/paseo-markdown.ts`, which runs that release's own source preparation in the tests.
+  Never import the types-only `mdast` package from reachable code.
+- **Anything the host might turn into an image or a workspace link is shown as plain text.** Paseo
+  strips HTML wrappers and re-parses what is left, and links path-like prose and code spans against
+  the workspace, so `client/skill-markdown.ts` does not rewrite HTML or guess at paths: such a
+  block goes to `Text` exactly as written. The path detector is deliberately broader than Paseo's;
+  narrowing it is only safe with the fuzz test in `skill-markdown.test.ts` still passing.
 - **The plugin id is `skills`, not `paseo-skills`.** `paseo plugin init` took it from the directory
   basename, and the folder was renamed when this moved into `paseo-plugins`. Every CLI command uses
   `skills`.

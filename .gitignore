@@ -1,2 +1,5 @@
 node_modules/
 .DS_Store
+
+# Paseo source the skills tests write at test time, with imports rewritten (skills/test/paseo-markdown.ts)
+.paseo-host/

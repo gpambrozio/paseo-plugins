@@ -1,6 +1,6 @@
 {
   "name": "@gpambrozio/paseo-skills",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Paseo plugin: lists the skills an agent can use, shows where each comes from, renders its SKILL.md, and invokes it",
   "license": "MIT",
   "homepage": "https://github.com/gpambrozio/paseo-plugins/tree/main/skills",
@@ -29,17 +29,28 @@
     "test": "vitest run --passWithNoTests"
   },
   "devDependencies": {
-    "@getpaseo/client": "0.10.2",
-    "@getpaseo/plugin": "0.10.2",
-    "@getpaseo/protocol": "0.10.2",
+    "@getpaseo/client": "0.13.0",
+    "@getpaseo/plugin": "0.13.0",
+    "@getpaseo/protocol": "0.13.0",
     "@tanstack/react-query": "^5.102.8",
     "@types/node": "^26.5.0",
     "@types/react": "~19.2.0",
+    "entities": "8.0.0",
+    "htmlparser2": "12.0.0",
     "react": "19.1.0",
     "react-native": "0.81.5",
     "typescript": "^7.0.2",
     "vitest": "^5.0.0",
     "zod": "^4.5.4"
+  },
+  "dependencies": {
+    "mdast-util-from-markdown": "2.0.3",
+    "mdast-util-gfm-table": "2.0.0",
+    "micromark": "4.0.2",
+    "micromark-core-commonmark": "2.0.3",
+    "micromark-extension-gfm-table": "2.1.2",
+    "micromark-factory-space": "2.0.1",
+    "micromark-util-decode-string": "2.0.1"
   },
   "overrides": {
     "glob": "^14.0.6"
