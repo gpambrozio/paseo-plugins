@@ -34,8 +34,10 @@ export interface HostState {
   flagsTruncated?: boolean;
   /** Workspace id and the title it is currently shown under. Names only: a failure drops nothing. */
   workspaces: Settled<{ id: string; title: string }[]>;
-  /** Herald's entries; `null` data means no Herald is known to run there. */
+  /** Herald's entries; BT null BT data means no Herald is known to run there. */
   attention: Settled<AttentionEntry[] | null>;
+  /** The app lists this host but it is not online, so nothing was asked of it. */
+  offline?: boolean;
 }
 
 export interface HostFailure {
@@ -43,7 +45,7 @@ export interface HostFailure {
   label: string;
   message: string;
   /** Which read fell short: Paseo's agent list, Herald's entries, or an agent list cut short of its end. */
-  kind: "agents" | "herald" | "truncated";
+  kind: "agents" | "herald" | "truncated" | "offline";
 }
 
 export interface Waiting {
@@ -54,6 +56,12 @@ export interface Waiting {
   failures: HostFailure[];
   /** How many hosts were asked. Above one, rows say which host they belong to. */
   hostCount: number;
+  /**
+   * The hosts whose own answers are complete: Paseo's agent list answered cleanly and to its end,
+   * and Herald's entries answered (or no Herald runs there). Only such a host can say that one of
+   * its agents is no longer waiting.
+   */
+  completeHosts: string[];
   /** Some host has not yet answered with its agent list or Herald's entries, so more rows may arrive. */
   loading: boolean;
   /**
@@ -121,8 +129,18 @@ export function combineWaiting(hosts: HostState[]): { waiting: Waiting | null; e
   let loading = false;
   let attentionIncomplete = false;
   let attentionPending = false;
+  const completeHosts: string[] = [];
   hosts.forEach((host) => {
     const identity = { serverId: host.serverId, label: host.label };
+    if (host.offline === true) {
+      failures.push({ ...identity, message: "not connected", kind: "offline" });
+      return;
+    }
+    const flagsClean =
+      host.flags.status === "success" && host.flags.stale === undefined && host.flagsTruncated !== true;
+    const attentionClean =
+      host.attention.status === "success" && host.attention.stale === undefined;
+    if (flagsClean && attentionClean) completeHosts.push(host.serverId);
     const flagsData = host.flags.status === "success" ? host.flags.data : null;
     const attentionData = host.attention.status === "success" ? host.attention.data : null;
     if (host.flags.status === "pending") loading = true;
@@ -174,6 +192,7 @@ export function combineWaiting(hosts: HostState[]): { waiting: Waiting | null; e
       workspaceNames,
       failures,
       hostCount: hosts.length,
+      completeHosts,
       loading,
       definitive: !loading && failures.length === 0 && !attentionIncomplete,
     },
@@ -225,25 +244,6 @@ export async function fetchAllPages<T>(
     truncated = true;
   }
   return { items, truncated };
-}
-
-/** Rejects after `ms` when `promise` has not settled, so an optional call cannot stall its host. */
-export function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-  return new Promise<T>(function run(resolve, reject) {
-    const timer = setTimeout(function expire() {
-      reject(new Error(`${what} timed out`));
-    }, ms);
-    promise.then(
-      function settled(value) {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      function failed(error: unknown) {
-        clearTimeout(timer);
-        reject(error);
-      },
-    );
-  });
 }
 
 /** The fields of `PluginHostSummary` this reads, so the SDK is not imported here. */

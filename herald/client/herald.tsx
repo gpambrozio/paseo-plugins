@@ -22,8 +22,8 @@ import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
 import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 
-import { getAnnouncer, isMutedHere, setMutedHere, speechText, type Announcer } from "./announcer";
-import { heraldHosts } from "./hosts";
+import { getAnnouncer, isMutedHere, setMutedHere, speechText } from "./announcer";
+import { heraldHosts, type HeraldReplay } from "./hosts";
 import {
   lookOf,
   relativeTime,
@@ -35,7 +35,7 @@ import {
   workspaceKey,
   type Row,
 } from "./rows";
-import { focusedAgentId, isFocused } from "./screen";
+import { focusedAgentId, focusedHostId, isFocused } from "./screen";
 import { useWaiting, useWaitingNudges } from "./waiting";
 import { canPlaySpeech, speechPlatform } from "./web";
 
@@ -54,13 +54,13 @@ export function bindSettingsOpener(open: ((id: string) => void) | null): void {
 }
 
 /**
- * The announcer that speaks for a row's host, or null when none runs there. A row is replayed by
+ * What can replay a row on its own host, or null when no Herald runs there. A row is replayed by
  * its owning host's announcer — its voice, its settings, its daemon's renderer — not the mounted
  * host's. The mounted host's own announcer is the fallback for its own rows, in case its
  * registration has not resolved its server id.
  */
-function announcerFor(row: Row, mountedHostId: string): Announcer | null {
-  return heraldHosts.find(row.serverId)?.announcer() ?? (row.serverId === mountedHostId ? getAnnouncer() : null);
+function replayFor(row: Row, mountedHostId: string): HeraldReplay | null {
+  return heraldHosts.find(row.serverId)?.replay ?? (row.serverId === mountedHostId ? getAnnouncer() : null);
 }
 
 /** Why a row has no summary: Herald's state on its host decides what is worth saying. */
@@ -337,10 +337,12 @@ export function HeraldScreen(props: PluginScreenProps) {
   // The agent the popover asked for: scrolled to once per request, when its
   // card has been laid out, and outlined for as long as the param stands.
   // The card is found by (host, agent), not agent alone: ids repeat across hosts.
-  // One card: a legacy link names an agent but no host, and every host's agent of that id would
-  // match it, so the first (newest) is the one both the scroll and the outline take.
+  // One card: a legacy link names an agent but no host. It was opened on one host's route, and
+  // that host — this screen's own — is the one it means, even if another host has a newer agent
+  // with the same id.
+  const mountedHostId = props.host.id;
   const focusId = focusedAgentId(props.params);
-  const focusRow = rows?.find((row) => isFocused(props.params, row));
+  const focusRow = rows?.find((row) => isFocused(props.params, row, mountedHostId));
   const focusKey = focusRow === undefined ? null : rowKey(focusRow.serverId, focusRow.agentId);
   const scrollRef = useRef<ScrollView>(null);
   const placed = useRef(new Map<string, number>());
@@ -366,8 +368,15 @@ export function HeraldScreen(props: PluginScreenProps) {
     },
     [focusKey, scrollToFocus],
   );
-  // Gone only once every host has answered both reads; before that the card may still arrive.
-  const focusGone = focusId !== null && rows !== null && focusRow === undefined && definitive;
+  // Gone only once the focused agent's own host has answered both reads completely; another
+  // host's answer, or a host that is offline, says nothing about it.
+  const focusHost = focusedHostId(props.params, mountedHostId);
+  const focusGone =
+    focusId !== null &&
+    rows !== null &&
+    focusRow === undefined &&
+    focusHost !== null &&
+    (waiting.data?.completeHosts.includes(focusHost) ?? false);
 
   // The agent opens on the host it lives on, which is not always the one this screen is drawn from.
   const openAgent = props.navigation?.openAgent;
@@ -378,11 +387,9 @@ export function HeraldScreen(props: PluginScreenProps) {
         : (row: Row) => openAgent({ agentId: row.agentId, serverId: row.serverId }),
     [openAgent],
   );
-  const mountedHostId = props.host.id;
-
   const onSpeak = useCallback(
     async function onSpeak(row: Row) {
-      const announcer = announcerFor(row, mountedHostId);
+      const announcer = replayFor(row, mountedHostId);
       if (announcer === null) {
         toast.show(`Herald is not running on ${row.hostLabel}, so it cannot say this again.`, { variant: "info" });
         return;
@@ -528,7 +535,7 @@ export function HeraldScreen(props: PluginScreenProps) {
               props={props}
               styles={styles}
               showHost={showHosts}
-              canSpeakHere={announcerFor(row, mountedHostId) !== null}
+              canSpeakHere={replayFor(row, mountedHostId) !== null}
               onOpen={onOpen}
               onSpeak={onSpeak}
               onPlaced={onPlaced}

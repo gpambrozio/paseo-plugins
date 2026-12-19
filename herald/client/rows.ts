@@ -114,7 +114,12 @@ export function joinRows(entries: AttentionEntry[], flagged: FlaggedAgent[], hos
     // turn Herald never recorded would get a card it has nothing to say about.
     // A question, permission or error Herald never saw is still unanswered, and
     // keeps its row.
-    if (agent.attentionReason === "finished") return;
+    //
+    // That holds only when Herald answered: a host whose Herald cannot be read here — an older
+    // release without the cross-host registry, say, which may have announced the turn — would
+    // otherwise lose the row entirely. Such a finished flag keeps a flag-only row, marked with
+    // that host's Herald state so the card can say why there is no summary.
+    if (agent.attentionReason === "finished" && (herald === "ok" || herald === "loading")) return;
     byAgent.set(agent.id, {
       serverId: host.serverId,
       hostLabel: host.label,

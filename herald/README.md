@@ -81,7 +81,7 @@ Center, or the settings screen itself.
   Accessibility › Spoken Content. For Kokoro, install `kokoro-cli` and run `kokoro setup` once on
   the daemon; Settings checks for the `kokoro` binary first and lists Kokoro voices only once you
   choose it. These are shared by every device connected to the daemon, and each device follows its
-  own switch. *Mute here* in the panel silences just the device you are on — every host's announcements at once, and what is being said right now — until the app restarts. That, and the summaries of a second host appearing in the panel, hold for hosts running Herald 0.9.0 or newer: an older Herald on another host does not share the mute and speaks on its own, and its agents list with no summary.
+  own switch. *Mute here* in the panel silences just the device you are on — every host's announcements at once, and what is being said right now — until the app restarts. That, and the summaries of a second host appearing in the panel, hold for hosts running Herald 0.9.0 or newer: an older Herald on another host does not share the mute and speaks on its own, and its agents list with no summary (a finished turn there is listed too, marked as having no summary).
 - **Summaries** — the model that writes them, the prompt they are written from, whether the helper
   sessions are deleted, and which kinds of event are announced: questions, plan approvals, tool
   permissions, finished turns, errors. A kind that is switched off still appears in the panel,

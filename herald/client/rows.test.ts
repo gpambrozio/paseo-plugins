@@ -5,6 +5,7 @@ import { joinRows, rowKey, rowSubtitle, rowTitle, sortRows, withAlpha, workspace
 import {
   AGENT_PARAM,
   focusedAgentId,
+  focusedHostId,
   focusedServerId,
   HERALD_SCREEN_ID,
   heraldScreenInput,
@@ -190,17 +191,23 @@ describe("screen params across hosts", () => {
 
   it("focuses only the row on the named host when two hosts share an agent id", () => {
     const params = heraldScreenInput("a1", "s2").params ?? {};
-    expect(isFocused(params, { serverId: "s2", agentId: "a1" })).toBe(true);
-    expect(isFocused(params, { serverId: "s1", agentId: "a1" })).toBe(false);
-    expect(isFocused(params, { serverId: "s2", agentId: "a9" })).toBe(false);
+    expect(isFocused(params, { serverId: "s2", agentId: "a1" }, "s1")).toBe(true);
+    expect(isFocused(params, { serverId: "s1", agentId: "a1" }, "s1")).toBe(false);
+    expect(isFocused(params, { serverId: "s2", agentId: "a9" }, "s1")).toBe(false);
   });
 
-  it("still focuses by agent alone for a link saved before the panel spanned hosts", () => {
+  it("focuses a link saved before the panel spanned hosts on the host whose route it was opened on", () => {
     const params = heraldScreenInput("a1").params ?? {};
     expect(params).toEqual({ [AGENT_PARAM]: "a1" });
     expect(focusedServerId(params)).toBeNull();
-    expect(isFocused(params, { serverId: "s1", agentId: "a1" })).toBe(true);
-    expect(isFocused({}, { serverId: "s1", agentId: "a1" })).toBe(false);
+    // Opened on host s1's route: s1's agent, never another host's agent with the same id.
+    expect(isFocused(params, { serverId: "s1", agentId: "a1" }, "s1")).toBe(true);
+    expect(isFocused(params, { serverId: "s2", agentId: "a1" }, "s1")).toBe(false);
+    expect(isFocused(params, { serverId: "s2", agentId: "a1" }, "s2")).toBe(true);
+    expect(focusedHostId(params, "s1")).toBe("s1");
+    expect(focusedHostId(heraldScreenInput("a1", "s2").params ?? {}, "s1")).toBe("s2");
+    expect(focusedHostId({}, "s1")).toBeNull();
+    expect(isFocused({}, { serverId: "s1", agentId: "a1" }, "s1")).toBe(false);
   });
 
   it("writes no host without an agent", () => {

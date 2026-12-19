@@ -477,10 +477,14 @@ badge and screen stayed empty. Now the list is read from all of them, and four f
   same trick as `firstmate/client/draft.ts`, since the bundles share a runtime but not a module scope —
   and the cleanup unregisters exactly that instance, so a reload leaves no stale one. A bundle learns
   its server id from `paseo.agents.ref(id).address.serverId` (local, no request; null until the
-  connection has said who it is, so it is read lazily), and a mounted component reports the app's own
-  `host.id`, which outranks it. A host with no registered instance — Herald not installed there, or an
+  connection has said who it is, so it is read lazily), and only that: a mounted component's
+  `host` prop is never used for it, because Paseo can keep a popover mounted while handing it
+  another host's props. What the registry shares of an announcer is only `replay` (`speakEntry` and
+  an unforced `speakText`), never the announcer itself. A host with no registered instance — Herald not installed there, or an
   older Herald without this registry — lists from Paseo's flags alone, its rows marked
-  `herald: "absent"`, with no speaker. A registered Herald that did not answer in time is
+  `herald: "absent"`, with no speaker — finished turns included, as flag-only rows, because that Herald may have
+  announced them and cannot say otherwise here; the same holds for `"unavailable"`. A finished flag
+  is dropped only when Herald answered (`"ok"`). A registered Herald that did not answer in time is
   `"unavailable"` and one still being asked is `"loading"`; the cards say which. The registry also
   has `subscribeRoster`/`rosterVersion` (a `useSyncExternalStore` source) reporting *which* host's
   Herald registered or left, so that host's attention query is invalidated at once — only that one,
@@ -496,7 +500,8 @@ badge and screen stayed empty. Now the list is read from all of them, and four f
   back to pending, and nothing dispatches an error between the cancel and the new request.
 - **Identity is `(serverId, agentId)`.** Agent and workspace ids are only unique per host: rows are
   keyed with `rowKey`, workspace titles with `workspaceKey`, and the screen's focus param is a pair
-  (`agent` and `host`; a link saved without `host` still matches by agent). Opening an agent passes
+  (`agent` and `host`; a link saved without `host` belongs to the host whose route
+  the screen is on, `props.host.id`). Opening an agent passes
   `serverId` to `navigation.openAgent`; replaying one goes to that host's announcer, so its voice,
   settings and renderer are the ones used. The mute flag is the one thing shared across hosts: it
   lives in the registry, not a module variable, or the screen's mute button would silence only the
@@ -510,7 +515,8 @@ badge and screen stayed empty. Now the list is read from all of them, and four f
 - **Nothing waits on anything else.** Each host has three queries — Paseo's flags, workspace titles,
   Herald's entries — each polled and failing alone (`useQueries`; `combineWaiting` in
   `client/aggregate.ts` folds what has settled). A slow host publishes later and never delays another
-  host's rows; Herald's entries have an 8 s deadline and the flags list without them meanwhile; a
+  host's rows; Herald's entries have no deadline of their own — the SDK's request timeout ends a hung call, and a
+  slow answer is still used when it arrives — and the flags list without them meanwhile; a
   workspace-title failure drops no row. Each row source is used as it arrives, joined against an empty
   counterpart if the other is pending or failed, so a Herald card does not wait for slow flags. A
   failed source lands in `failures` (screen banner, popover line); a refresh that fails after a good
@@ -527,8 +533,13 @@ badge and screen stayed empty. Now the list is read from all of them, and four f
   workspace listing only costs a title (the naming fallback). `allFailed` is terminal only once no
   host's Herald is still pending. The query cache is TanStack's; there is no manual cache.
 
-The nudges open one agents observation per online host (`useWaitingNudges`), release them all
-when the set of hosts changes or the component unmounts, and refresh only the host that reported. A remote watch takes a *getter* for its
+The mounted host is filtered by the same online roster as the others: a host the roster lists as not
+online is not queried, is reported as an `"offline"` failure, and is never in `completeHosts`. A focused
+agent is reported gone only once its own host is in `Waiting.completeHosts`.
+
+The nudges hold one agents observation per online host (`useWaitingNudges`, shared and
+reference-counted by server id in `client/watches.ts`), reconcile additions and removals by server
+id so one host dropping leaves the others' observations open, release them when the component unmounts, and refresh only the host that reported. A remote watch takes a *getter* for its
 client (`watchAgents(() => getPaseoClient(id), …)`) and asks again at each reopen. Row labels name
 the host only when more than one was read (`Waiting.hostCount`).
 

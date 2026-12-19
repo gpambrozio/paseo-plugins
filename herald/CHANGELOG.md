@@ -11,6 +11,15 @@ read before you move.
 
 ### Changed
 
+- **Review follow-ups.** A popover that Paseo keeps mounted while the selected host changes can no
+  longer rename the host its bundle serves, and the shared registry hands other bundles only the
+  replay operations a row needs. A finished turn on a host whose Herald cannot be read here (an older
+  Herald, say) stays listed as a flag-only row instead of disappearing. A slow Herald answer is used
+  whenever it arrives instead of being dropped after eight seconds. Hosts that are not online are
+  handled the same way whichever host owns the screen, and a focused agent is called gone only after
+  its own host answered completely. A link saved before 0.9.0 focuses the agent on the host whose
+  route it was opened on. One host disconnecting no longer restarts the other hosts' watches.
+
 - **The panel lists what is waiting on every connected host, not only the one the app is showing.**
   Herald speaks for each connected host, but the sidebar count, its quick list and the screen used to
   read just one, so another host's announcement was spoken and then missing from the panel. The count,

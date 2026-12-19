@@ -1,8 +1,8 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
+import type { Announcer } from "./announcer";
 import { describe, expect, it, vi } from "vitest";
 
-import type { Announcer } from "./announcer";
-import { createHeraldHosts, serverIdOf, type HeraldInstance } from "./hosts";
+import { createHeraldHosts, instanceFor, serverIdOf, type HeraldInstance } from "./hosts";
 
 function instance(serverId: string | null, stopPlayback: () => void = () => undefined): HeraldInstance {
   return {
@@ -11,7 +11,7 @@ function instance(serverId: string | null, stopPlayback: () => void = () => unde
     listAttention: async function listAttention() {
       return [];
     },
-    announcer: () => ({}) as Announcer,
+    replay: { speakEntry: async () => null, speakText: async () => null },
   };
 }
 
@@ -203,5 +203,47 @@ describe("serverIdOf", () => {
       ),
     ).toBeNull();
     expect(serverIdOf(client(() => ({ serverId: "" })))).toBeNull();
+  });
+});
+
+describe("a registered instance's host", () => {
+  it("comes only from its own client, and stays that host when looked up after another host is shown", () => {
+    const root = {};
+    const hosts = createHeraldHosts(root);
+    const clientA = {
+      paseo: { agents: { ref: () => ({ address: { serverId: "A" } }) } },
+      rpc: async function rpc() {
+        return { entries: [] };
+      },
+    } as unknown as PluginClientContext;
+    const announcer = { stopPlayback: () => undefined, speakEntry: async () => null, speakText: async () => null } as unknown as Announcer;
+    const a = instanceFor(clientA, announcer);
+    hosts.register(a);
+    // Nothing a mounted component reports can rename A: the registry has no such override.
+    expect(hosts.find("A")).toBe(a);
+    expect(hosts.find("B")).toBeNull();
+    expect(Object.keys(a.replay).sort()).toEqual(["speakEntry", "speakText"]);
+    expect("announcer" in a).toBe(false);
+  });
+
+  it("replays through the host's own announcer without ever forcing speech", async () => {
+    const calls: unknown[] = [];
+    const announcer = {
+      stopPlayback: () => undefined,
+      speakEntry: async function speakEntry(e: unknown) {
+        calls.push(["entry", e]);
+        return null;
+      },
+      speakText: async function speakText(text: string, options?: unknown) {
+        calls.push(["text", text, options]);
+        return null;
+      },
+    } as unknown as Announcer;
+    const clientA = {
+      paseo: { agents: { ref: () => ({ address: { serverId: "A" } }) } },
+    } as unknown as PluginClientContext;
+    const a = instanceFor(clientA, announcer);
+    await a.replay.speakText("hello");
+    expect(calls).toEqual([["text", "hello", undefined]]);
   });
 });

@@ -21,14 +21,24 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { listAttention, type AttentionEntry } from "../shared/herald";
 import type { Announcer } from "./announcer";
 
+/** What another bundle may ask of a host's announcer: say one row again, never forced. */
+export interface HeraldReplay {
+  speakEntry(entry: AttentionEntry): Promise<string | null>;
+  speakText(text: string): Promise<string | null>;
+}
+
 /** One host's Herald, as the panel needs it. */
 export interface HeraldInstance {
   /** The server id of the host this instance's bundle is connected to, or null while unknown. */
   serverId(): string | null;
   /** Herald's waiting entries on that host. Rejects when the host cannot be reached. */
   listAttention(): Promise<AttentionEntry[]>;
-  /** The announcer speaking for that host. */
-  announcer(): Announcer;
+  /**
+   * Replays one of that host's rows in that host's voice. Only these two operations are shared:
+   * the full announcer can also stop the host and force speech past the settings, which no other
+   * bundle's row needs.
+   */
+  replay: HeraldReplay;
   /**
    * Stops whatever this bundle is playing right now — its own audio element and the renderer's Web
    * Speech — without ending the announcer, which keeps announcing. Each bundle owns its own audio
@@ -170,16 +180,6 @@ export function createHeraldHosts(root: object): HeraldHosts {
 /** The registry of this JS runtime. */
 export const heraldHosts: HeraldHosts = createHeraldHosts(globalThis);
 
-/**
- * A component of this bundle, mounted by the host it names, reports that host's id. It is the
- * app's own word for which host this is, so it outranks what `serverIdOf` derives.
- */
-let notedServerId: string | null = null;
-
-export function noteServerId(serverId: string): void {
-  notedServerId = serverId;
-}
-
 /** An agent id no one has: `ref` only builds a handle, and the handle's address is read locally. */
 const PROBE_AGENT = "herald-host-probe";
 
@@ -201,15 +201,17 @@ export function instanceFor(client: PluginClientContext, announcer: Announcer): 
   let resolved: string | null = null;
   return {
     serverId() {
-      if (notedServerId !== null) return notedServerId;
+      // Only this bundle's own client says which host it serves. A mounted component's host
+      // prop does not: Paseo can keep a popover mounted while handing it another host's props.
       resolved ??= serverIdOf(client);
       return resolved;
     },
     listAttention: async function listEntries() {
       return (await client.rpc(listAttention, {})).entries;
     },
-    announcer() {
-      return announcer;
+    replay: {
+      speakEntry: (entry) => announcer.speakEntry(entry),
+      speakText: (text) => announcer.speakText(text),
     },
     stopPlayback() {
       announcer.stopPlayback();

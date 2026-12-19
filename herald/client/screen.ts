@@ -20,7 +20,7 @@ export const AGENT_PARAM = "agent";
 /**
  * The screen param naming the host that agent lives on. Agent ids repeat across hosts, so an
  * agent alone is ambiguous once the panel lists more than one. Absent in a link saved before the
- * panel spanned hosts, which then matches the first agent with that id.
+ * panel spanned hosts; it belongs to the host whose route the screen was opened on.
  */
 export const HOST_PARAM = "host";
 
@@ -36,15 +36,28 @@ export function focusedServerId(params: PluginScreenParams): string | null {
   return value === undefined || value === "" ? null : value;
 }
 
-/** Whether `row` is the agent the params ask for: same agent, and same host when one is named. */
+/**
+ * The host the focused agent lives on: the one the params name, or — for a link saved before the
+ * panel spanned hosts, which names no host — the host whose route the screen was opened on
+ * (`mountedHostId`). Null when the params focus nothing.
+ */
+export function focusedHostId(params: PluginScreenParams, mountedHostId: string): string | null {
+  if (focusedAgentId(params) === null) return null;
+  return focusedServerId(params) ?? mountedHostId;
+}
+
+/**
+ * Whether `row` is the agent the params ask for: same agent, and same host — the one the params
+ * name, or the screen's own host when they name none.
+ */
 export function isFocused(
   params: PluginScreenParams,
   row: { serverId: string; agentId: string },
+  mountedHostId: string,
 ): boolean {
   const agentId = focusedAgentId(params);
   if (agentId === null || row.agentId !== agentId) return false;
-  const serverId = focusedServerId(params);
-  return serverId === null || row.serverId === serverId;
+  return row.serverId === focusedHostId(params, mountedHostId);
 }
 
 /**

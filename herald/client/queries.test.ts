@@ -2,7 +2,6 @@ import { QueriesObserver, QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AttentionEntry } from "../shared/herald";
-import type { Announcer } from "./announcer";
 import { createHeraldHosts, type HeraldInstance } from "./hosts";
 import { attentionKey, bindRosterInvalidation } from "./queries";
 
@@ -12,7 +11,7 @@ function instance(serverId: string | null): HeraldInstance {
     listAttention: async function listAttention() {
       return [];
     },
-    announcer: () => ({}) as Announcer,
+    replay: { speakEntry: async () => null, speakText: async () => null },
     stopPlayback: () => undefined,
   };
 }

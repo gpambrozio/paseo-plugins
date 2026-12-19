@@ -7,7 +7,6 @@ import {
   remoteHostKeys,
   settle,
   splitHostKey,
-  withTimeout,
   type HostState,
   type Page,
   type Settled,
@@ -375,75 +374,50 @@ describe("fetchAllPages", () => {
   });
 });
 
-describe("withTimeout", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("passes a prompt answer through", async function () {
-    await expect(withTimeout(Promise.resolve(7), 1_000, "Herald")).resolves.toBe(7);
-  });
-
-  it("rejects a call that has not answered in time, so an optional call cannot stall its host", async function () {
-    const stalled = withTimeout(new Promise<number>(() => undefined), 1_000, "Herald");
-    const assertion = expect(stalled).rejects.toThrow("Herald timed out");
-    await vi.advanceTimersByTimeAsync(1_000);
-    await assertion;
+describe("combineWaiting: review follow-ups", () => {
+  it("keeps a finished turn as a flag-only row when its host's Herald cannot be read (a 0.8 remote)", () => {
+    const done = flagged({ id: "done", attentionReason: "finished" });
+    // No registry entry for B: Herald 0.8 runs there, and its entries cannot be read from here.
+    const absent = combineWaiting([host("A"), host("B", { flags: ok([done]), attention: ok(null) })]).waiting;
+    expect(absent?.rows.map((row) => [row.serverId, row.agentId, row.reason, row.herald])).toEqual([
+      ["B", "done", "finished", "absent"],
+    ]);
+    const failedRead = combineWaiting([host("A"), host("B", { flags: ok([done]), attention: failed("down") })]).waiting;
+    expect(failedRead?.rows.map((row) => row.agentId)).toEqual(["done"]);
   });
 
-  it("passes a failure through, and leaves no timer running", async function () {
-    await expect(withTimeout(Promise.reject(new Error("no such RPC")), 1_000, "Herald")).rejects.toThrow("no such RPC");
-    expect(vi.getTimerCount()).toBe(0);
-  });
-});
-
-describe("remoteHostKeys", () => {
-  const hosts = [
-    { serverId: "s2", label: "Box", status: "online" as const },
-    { serverId: "s1", label: "Mac", status: "online" as const },
-    { serverId: "s3", label: "Away", status: "offline" as const },
-    { serverId: "s4", label: "Slow", status: "connecting" as const },
-  ];
-
-  it("lists the other online hosts only, in a stable order", () => {
-    const keys = remoteHostKeys(hosts, "s1");
-    expect(keys.map((key) => splitHostKey(key))).toEqual([{ serverId: "s2", label: "Box" }]);
-    expect(remoteHostKeys([...hosts].reverse(), "s9").map((key) => splitHostKey(key).serverId)).toEqual(["s1", "s2"]);
+  it("still drops a finished turn Herald has no entry for once Herald has answered", () => {
+    const { waiting } = combineWaiting([
+      host("A", { flags: ok([flagged({ id: "done", attentionReason: "finished" })]), attention: ok([]) }),
+    ]);
+    expect(waiting?.rows).toEqual([]);
+    expect(waiting?.definitive).toBe(true);
   });
 
-  it("is empty with one host, or with no host API at all", () => {
-    expect(remoteHostKeys([hosts[1] as (typeof hosts)[number]], "s1")).toEqual([]);
-    expect(remoteHostKeys([], "s1")).toEqual([]);
+  it("uses a slow Herald answer once it arrives, however long it took", () => {
+    const late = entry({ agentId: "a2", reason: "finished" });
+    const before = combineWaiting([host("A", { flags: ok([flagged({ attentionReason: "finished" })]), attention: pending })]).waiting;
+    expect(before?.loading).toBe(true);
+    const after = combineWaiting([host("A", { flags: ok([flagged({ attentionReason: "finished" })]), attention: ok([late]) })]).waiting;
+    expect(after?.rows.map((row) => [row.agentId, row.entry?.agentId])).toEqual([["a2", "a2"]]);
+    expect(after?.definitive).toBe(true);
   });
 
-  it("keeps a label that contains the separator whole", () => {
-    const [key] = remoteHostKeys([{ serverId: "s2", label: "a\u0000b", status: "online" }], "s1");
-    expect(splitHostKey(key ?? "")).toEqual({ serverId: "s2", label: "a\u0000b" });
-  });
-});
-
-describe("settle", () => {
-  it("is pending with nothing, success with data, and error without data", () => {
-    expect(settle({ data: undefined, status: "pending", error: null })).toEqual({ status: "pending" });
-    expect(settle({ data: [1], status: "success", error: null })).toEqual({ status: "success", data: [1] });
-    expect(settle({ data: undefined, status: "error", error: new Error("boom") })).toEqual({
-      status: "error",
-      message: "boom",
-    });
+  it("reports a host that is not online, and never calls the list definitive while it is", () => {
+    const { waiting } = combineWaiting([host("A"), host("B", { offline: true })]);
+    expect(waiting?.failures).toEqual([{ serverId: "B", label: "Host B", message: "not connected", kind: "offline" }]);
+    expect(waiting?.definitive).toBe(false);
+    expect(waiting?.completeHosts).toEqual(["A"]);
   });
 
-  it("does not let cached data hide a refetch that failed: the data stays, marked stale", () => {
-    expect(settle({ data: [1], status: "error", error: new Error("socket closed") })).toEqual({
-      status: "success",
-      data: [1],
-      stale: "socket closed",
-    });
-  });
-
-  it("stringifies a non-Error failure", () => {
-    expect(settle({ data: undefined, status: "error", error: "plain" })).toEqual({ status: "error", message: "plain" });
+  it("lists only the hosts whose own answers are complete", () => {
+    const { waiting } = combineWaiting([
+      host("A"),
+      host("B", { attention: pending }),
+      host("C", { flags: failed("down") }),
+      host("D", { flags: ok([]), flagsTruncated: true }),
+      host("E", { attention: { status: "success", data: [], stale: "refresh failed" } }),
+    ]);
+    expect(waiting?.completeHosts).toEqual(["A"]);
   });
 });

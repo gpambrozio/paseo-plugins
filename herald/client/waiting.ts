@@ -26,7 +26,7 @@ import {
   type PluginHostSummary,
 } from "@getpaseo/plugin/client";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import { listAttention, type AttentionEntry } from "../shared/herald";
 import {
@@ -37,13 +37,12 @@ import {
   mapSettled,
   remoteHostKeys,
   splitHostKey,
-  withTimeout,
   type HostState,
   type Settled,
   type Waiting,
 } from "./aggregate";
-import { watchAgents } from "./agents";
-import { heraldHosts, noteServerId } from "./hosts";
+import { heraldHosts } from "./hosts";
+import { acquireWatch, sharedWatches } from "./watches";
 import { attentionKey, bindRosterInvalidation, flagsKey, WAITING_ROOT, workspacesKey } from "./queries";
 import type { FlaggedAgent } from "./rows";
 
@@ -62,8 +61,6 @@ const IDLE_REFRESH_MS = 10_000;
 const BUSY_REFRESH_MS = 2_500;
 const WORKSPACE_REFRESH_MS = 30_000;
 const NUDGE_DEBOUNCE_MS = 400;
-/** Herald's entries are optional, so a host that does not answer them promptly lists without. */
-const ATTENTION_TIMEOUT_MS = 8_000;
 
 const EMPTY_HOSTS: readonly PluginHostSummary[] = [];
 
@@ -137,21 +134,27 @@ export function useWaiting(host: CurrentHost): WaitingState {
   // re-asks just that host's Herald. Mute is not part of this: it is a separate store.
   useSyncExternalStore(heraldHosts.subscribeRoster, heraldHosts.rosterVersion, heraldHosts.rosterVersion);
   useEffect(() => bindRosterInvalidation(queryClient, heraldHosts), [queryClient]);
-  // The app's own word for which host this bundle serves, for `client/hosts.ts`.
-  useEffect(() => {
-    noteServerId(host.id);
-  }, [host.id]);
-
+  // One online roster for every host, the mounted one included: Paseo keeps an installation
+  // across an ordinary socket drop, so the mounted host is left out while it is not online just
+  // as a remote one is. Without a roster (an app without `useHosts`), the mounted host is all there is.
+  const rosterKnown = connected.length > 0;
+  const mountedOnline = !rosterKnown || connected.some((one) => one.serverId === host.id && one.status === "online");
   const remotes = CAN_BORROW_HOSTS ? remoteHostKeys(connected, host.id).map(splitHostKey) : [];
   const targets: Target[] = [
-    {
-      serverId: host.id,
-      label: host.label,
-      api: () => paseo,
-      attention: async function listHere() {
-        return (await withTimeout(list({}), ATTENTION_TIMEOUT_MS, "Herald")).entries;
-      },
-    },
+    ...(mountedOnline
+      ? [
+          {
+            serverId: host.id,
+            label: host.label,
+            api: () => paseo,
+            // Herald's entries are optional, but a slow answer is still an answer: the SDK's own
+            // request deadline ends it, and the per-host queries keep a slow host to itself.
+            attention: async function listHere() {
+              return (await list({})).entries;
+            },
+          },
+        ]
+      : []),
     ...remotes.map(
       (remote): Target => ({
         serverId: remote.serverId,
@@ -160,7 +163,7 @@ export function useWaiting(host: CurrentHost): WaitingState {
         attention: async function listThere() {
           const instance = heraldHosts.find(remote.serverId);
           if (instance === null) return null;
-          return withTimeout(instance.listAttention(), ATTENTION_TIMEOUT_MS, "Herald");
+          return instance.listAttention();
         },
       }),
     ),
@@ -215,8 +218,25 @@ export function useWaiting(host: CurrentHost): WaitingState {
       flagsTruncated: flagList.status === "success" && flagList.data.truncated,
       workspaces: settle(results[index * 3 + 1] as QueryResultLike<{ id: string; title: string }[]>),
       attention: settle(results[index * 3 + 2] as QueryResultLike<AttentionEntry[] | null>),
+      offline: false,
     };
   });
+  // A host the roster lists but that is not online is reported, not silently dropped, so an empty
+  // list is never called definitive while one of the app's hosts could not be asked.
+  if (rosterKnown) {
+    connected
+      .filter((one) => one.status !== "online" && (CAN_BORROW_HOSTS || one.serverId === host.id))
+      .forEach((one) => {
+        states.push({
+          serverId: one.serverId,
+          label: one.label,
+          flags: { status: "pending" },
+          workspaces: { status: "pending" },
+          attention: { status: "pending" },
+          offline: true,
+        });
+      });
+  }
   const { waiting, error } = combineWaiting(states);
   return {
     data: waiting ?? undefined,
@@ -227,28 +247,35 @@ export function useWaiting(host: CurrentHost): WaitingState {
 
 /**
  * Loads a host's list again within a moment of Paseo reporting any agent change on it, so a new
- * arrival does not wait for the poll. Opens an agents observation per online host — see
- * `client/agents.ts` — and releases them all on unmount, and again whenever the set of hosts
- * changes. A host's change refreshes that host's queries only.
+ * arrival does not wait for the poll. One agents observation per online host — see
+ * `client/agents.ts` and `client/watches.ts` — shared by every mounted consumer (the sidebar row
+ * and the screen) and reconciled by server id, so one host connecting or dropping opens or closes
+ * only that host's observation and leaves the healthy hosts' alone.
  *
  * Kept apart from `useWaiting` so the popover, which lives only while it is
  * open under a row that already listens, does not open a second one.
  */
+
 export function useWaitingNudges(host: CurrentHost): void {
   const paseo = usePaseo();
   const queryClient = useQueryClient();
   const connected = useConnectedHosts();
+  const rosterKnown = connected.length > 0;
+  const mountedOnline = !rosterKnown || connected.some((one) => one.serverId === host.id && one.status === "online");
   const remoteKey = (CAN_BORROW_HOSTS ? remoteHostKeys(connected, host.id) : []).join("\u0001");
   const hostId = host.id;
+  // The watches this consumer holds, by server id, kept across renders so a change in the set of
+  // hosts releases only the hosts that left and acquires only the ones that arrived.
+  const held = useRef(new Map<string, () => void>());
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   useEffect(() => {
-    const timers = new Map<string, ReturnType<typeof setTimeout>>();
     function nudge(serverId: string): void {
-      const pending = timers.get(serverId);
+      const pending = timers.current.get(serverId);
       if (pending !== undefined) clearTimeout(pending);
-      timers.set(
+      timers.current.set(
         serverId,
         setTimeout(() => {
-          timers.delete(serverId);
+          timers.current.delete(serverId);
           // `cancelRefetch: false` joins a load already in flight — the screen
           // and the sidebar row both listen — rather than restarting it.
           void queryClient.invalidateQueries({ queryKey: flagsKey(serverId) }, { cancelRefetch: false });
@@ -257,14 +284,27 @@ export function useWaitingNudges(host: CurrentHost): void {
       );
     }
     const remoteIds = (remoteKey === "" ? [] : remoteKey.split("\u0001")).map((key) => splitHostKey(key).serverId);
-    const unwatchers = [
-      watchAgents(paseo, () => nudge(hostId)),
-      ...remoteIds.map((serverId) => watchAgents(() => getPaseoClient(serverId), () => nudge(serverId))),
-    ];
+    const wanted = new Set([...(mountedOnline ? [hostId] : []), ...remoteIds]);
+    [...held.current.entries()].forEach(([serverId, release]) => {
+      if (!wanted.has(serverId)) {
+        release();
+        held.current.delete(serverId);
+      }
+    });
+    [...wanted].forEach((serverId) => {
+      if (held.current.has(serverId)) return;
+      const source = serverId === hostId ? paseo : () => getPaseoClient(serverId);
+      held.current.set(serverId, acquireWatch(sharedWatches, serverId, source, () => nudge(serverId)));
+    });
+  }, [paseo, queryClient, hostId, remoteKey, mountedOnline]);
+  useEffect(() => {
+    const watches = held.current;
+    const pendingTimers = timers.current;
     return () => {
-      timers.forEach((timer) => clearTimeout(timer));
-      timers.clear();
-      unwatchers.forEach((unwatch) => unwatch());
+      pendingTimers.forEach((timer) => clearTimeout(timer));
+      pendingTimers.clear();
+      watches.forEach((release) => release());
+      watches.clear();
     };
-  }, [paseo, queryClient, hostId, remoteKey]);
+  }, []);
 }
