@@ -212,6 +212,23 @@ jobs:
       - name: Test
         run: npm run test --if-present
 
+      # `build` in `paseo-plugin.json` is for a Git install: the daemon runs it in the checkout, and
+      # `npm ci` installs `dependencies` from the committed lockfile. An npm install needs neither —
+      # the daemon has already installed `dependencies` — and npm does not ship `package-lock.json`,
+      # so the same `npm ci` would fail there and the install with it. The npm copy of the manifest
+      # goes without it, as Paseo's publishing guide asks of Git-only install commands.
+      - name: Drop the Git-only build step from the npm manifest
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const manifest = JSON.parse(fs.readFileSync("paseo-plugin.json", "utf8"));
+            if (!("build" in manifest)) process.exit(0);
+            delete manifest.build;
+            fs.writeFileSync("paseo-plugin.json", JSON.stringify(manifest, null, 2) + "\n");
+            console.log("Removed build from the npm copy of paseo-plugin.json.");
+          '
+
       - name: Publish to npm
         env:
           PACKAGE: ${{ steps.version.outputs.package }}
