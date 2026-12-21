@@ -81,17 +81,21 @@ entries there exist because a reviewer proved the code was wrong about the real 
   tab** button) both call `openPanel`. Remove both and the panel exists but cannot be opened.
 - **The panel and the pill's popover are one browser.** `client/browser.tsx` owns the list, the
   search, both detail screens and the invoke; `SkillsPanel` and the popover only frame it and say
-  what happens after a send — the panel moves to the agent's tab, the popover calls `close()`. The
-  popover is a host surface that already scrolls and pads, so `frame="popover"` draws a plain
-  `View`; a `ScrollView` inside it would fight the host's for the gesture. Its size is the host's:
-  280–420 wide and at most 440 tall, hardcoded in the app, with no size field in the button
-  descriptor to raise it. The popover's skill detail also leaves out the path and **Copy path**,
-  which only the tab shows.
-- **The popover's pages share the host's one scroll offset**, and no plugin API moves it. A detail
-  opened from far down the list would keep the list's offset and open with its back link and
-  Invoke out of view, so `detailLines` caps the popover's detail (description and `SKILL.md`
-  excerpt) to fit inside the 440-point surface: with nothing left to scroll, the offset falls back
-  to the top. Anything added to that detail has to keep it under that height.
+  what happens after a send — the panel moves to the agent's tab, the popover calls `close()`. The popover root is plain content: header row (title left + Open Tab button right, always
+  rendered on same line) + search bar + skill list. The header and search bar sit pinned above
+  `SkillBrowser`, outside its ScrollView; only the list scrolls, inside a popover Frame that owns
+  the sheet-aware SDK ScrollView (@getpaseo/plugin/client/ui, not react-native — the host bottom
+  sheet uses @gorhom and plain RN ScrollView fights its gestures) with edge padding. Desktop
+  `flex: 1` fills the bounded surface (~440 tall desktop; bottom sheet bounds content mobile).
+  Title and Open Tab button inline (no-wrap row). No wrapper flex column, no nested ScrollView,
+  no `Dimensions`/`Platform` height hacks. Its size is the host's: 280–420 wide and at most 440 tall,
+  hardcoded in the app, with no size field in the button descriptor to raise it. The popover's
+  skill detail also leaves out the path and **Copy path**, which only the tab shows.
+- **The popover pins its header row and search bar above `SkillBrowser`; only the skill list
+  scrolls, inside its sheet-aware SDK ScrollView with edge padding.** So a detail opened from far
+  down the list starts at the top because `detailLines` caps the popover's detail (description
+  and `SKILL.md` excerpt) to fit inside the 440-point surface, leaving no room to scroll past it
+  so the offset clamps to 0. Anything added to that detail has to keep it under that height.
 - **A send outlives the screen that started it.** The user can go back, pick another skill, or
   close and reopen the popover before `send` answers, and the popover's `close()` is not scoped to
   one opening. `sendInvocation` (`client/invoke.ts`) reports success only while the detail that

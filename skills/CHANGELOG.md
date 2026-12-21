@@ -7,6 +7,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-skills` and tagged here, so a version is something to install and a line to
 read before you move.
 
+## [0.5.1] — 2026-12-21
+
+### Changed
+
+- **The composer pill's popover now scrolls.** It used to draw plain content into a host
+  surface that did not scroll at all — on desktop or mobile a long skill list ran off the
+  bottom of the surface with no way to move it, and opening a skill detail far down the list
+  hid its back link and **Invoke**. The popover Frame now renders a sheet-aware SDK ScrollView
+  that owns only the skill list, while the header row (title + **Open tab**) and search bar
+  stay pinned above it, so a detail always opens at the top of the 440-point surface.
+
 ## [0.5.0] — 2026-12-13
 
 ### Changed
