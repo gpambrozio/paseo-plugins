@@ -78,11 +78,13 @@ function Frame({
   frame,
   theme,
   padding,
+  header,
   children,
 }: {
   frame: SkillBrowserFrame;
   theme: Theme;
   padding: number;
+  header?: ReactNode;
   children: ReactNode;
 }) {
   const styles = useMemo(
@@ -98,9 +100,12 @@ function Frame({
   // flex column.
   if (frame === "popover") {
     return (
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding }}>
-        {children}
-      </ScrollView>
+      <View style={{ flex: 1, paddingHorizontal: padding }}>
+        {header}
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding }}>
+          {children}
+        </ScrollView>
+      </View>
     );
   }
   return (
@@ -634,10 +639,14 @@ export function SkillBrowser({
       ) : null}
     </>
   );
-  const content = <>{searchBar}{list}</>;
   return (
-    <Frame frame={frame} theme={theme} padding={padding}>
-      {content}
+    <Frame
+      frame={frame}
+      theme={theme}
+      padding={padding}
+      header={frame === "popover" ? searchBar : undefined}
+    >
+      {frame === "popover" ? list : <>{searchBar}{list}</>}
     </Frame>
   );
 }

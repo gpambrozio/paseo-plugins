@@ -9,12 +9,12 @@ shows what its running session reports.
 
 ## Install
 
-Requires the [Paseo](https://paseo.sh) CLI and a running daemon, both **0.13.0 or newer** — as well
-as the app you view the panel in, which checks the version itself. Paseo 0.9–0.12 refuses 0.5.0 and
-later; on those, pin the last compatible release:
+Requires the [Paseo](https://paseo.sh) CLI and a running daemon, both **0.20.0 or newer** — as well
+as the app you view the panel in, which checks the version itself. Paseo older than 0.20.0 refuses
+0.5.2 and later; on those, pin the last compatible release:
 
 ```bash
-paseo plugin install npm:@gpambrozio/paseo-skills@0.4.0
+paseo plugin install npm:@gpambrozio/paseo-skills@0.5.1
 ```
 
 ```bash

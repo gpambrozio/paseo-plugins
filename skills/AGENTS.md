@@ -35,7 +35,7 @@ entries there exist because a reviewer proved the code was wrong about the real 
 - **`skills` is the one plugin with runtime `dependencies`.** `client/skill-markdown.ts` parses a
   skill's `SKILL.md` with `mdast-util-from-markdown` and GFM tables, because rewriting the raw text
   with patterns kept disagreeing with the host's parse. The parser packages, `micromark` and its
-  tokenizers included, are pinned exactly to what Paseo 0.13.0's `package-lock.json` resolves
+  tokenizers included, are pinned exactly to what Paseo 0.20.0's `package-lock.json` resolves
   (`mdast-util-gfm-table` 2.0.0, `micromark` 4.0.2, …): an npm install ignores this folder's
   lockfile, so only a direct exact pin fixes a transitive parser version. When raising
   `requirements.paseo`, re-check every pin against that release's lockfile and move `COMMIT` and the

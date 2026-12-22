@@ -17,6 +17,10 @@ read before you move.
   0.13.0–0.19.x the host already scrolls and pads popover content, so this version will not load
   there — it would double-scroll instead. The pinned SDK moved with it: `@getpaseo/plugin`,
   `@getpaseo/client` and `@getpaseo/protocol` are now pinned to 0.20.0 exactly.
+- **Moves the Markdown test fixture to Paseo 0.20.0** (`packages/app/src/` at commit
+  `9859141ab5edeee07ab516303b527d9da64e7d6a`, hash-checked in `test/paseo-markdown.ts`) and
+  re-checks its parser pins against Paseo 0.20.0's lockfile — all unchanged
+  (`mdast-util-from-markdown` 2.0.3, `micromark` 4.0.2, …).
 
 ## [0.5.1] — 2026-12-21
 

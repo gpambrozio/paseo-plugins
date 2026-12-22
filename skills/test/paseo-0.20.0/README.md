@@ -1,15 +1,17 @@
-# Paseo 0.13.0 Markdown preparation (test fixture)
+# Paseo 0.20.0 Markdown preparation (test fixture)
 
-These five files are copied unchanged from [getpaseo/paseo](https://github.com/getpaseo/paseo) at
-commit `d34d17a9072149320ace35ec2a2e5c7dcd992cb3`, the commit the `v0.13.0` tag points at, from
+These seven files are copied unchanged from [getpaseo/paseo](https://github.com/getpaseo/paseo) at
+commit `9859141ab5edeee07ab516303b527d9da64e7d6a`, the commit the `v0.20.0` tag points at, from
 `packages/app/src/`:
 
 | File | SHA-256 |
 | --- | --- |
-| `src/components/markdown/source.ts` | `2560735bf882cbaaaca16b093a30b23a05614ceccf47ab04c615fcb272954f83` |
-| `src/components/markdown/html.ts` | `acd338bddb5fad4ab7ea926049ad479cc2514e29bc5a4a3453aab07c9c0d9106` |
-| `src/assistant-file-links/parse.ts` | `76030cad24a3a27f35d52e02ebf8fe79ee71ddd5957dcf0825b0928841d4c2da` |
-| `src/assistant-file-links/extensions.ts` | `7788cc8240b69d350d45604cee7ec63dcbd39f2877918cf89b07be088fea6693` |
+| `src/components/markdown/source.ts` | `2f8a73650ec4cb340a2fec3d11d1b3ad865465333b369bd4fc6a51185dbafdea` |
+| `src/components/markdown/html.ts` | `7e745728b79f51ca61d496b5ac0a20c7c0c35f488c19cbd2dd24ba5187b61117` |
+| `src/components/markdown/math.ts` | `3e85d0c40226be579380603b8da27d99a73a77ab4ae22d3130b773da6d7cb19a` |
+| `src/components/markdown/block-scan.ts` | `7484938eef938e66ba88fe8337dbd7d29b69d428f6c258c66d780ea6688ae6c1` |
+| `src/assistant-file-links/parse.ts` | `c7a4a08d253de068b79a628796a6aee473fdf47e8744a953b353c3e2e28c0251` |
+| `src/assistant-file-links/extensions.ts` | `c150264f519cc53a45195fcdfe5519b69d395839cee52ccc8a9ef0ad1a6eb386` |
 | `src/utils/path.ts` | `c6f480cb78071a64a618b428fab1d9dc630eca901244ec8473efa5d2c54ee3e2` |
 
 They are used only by the skills plugin's tests (`../paseo-markdown.ts`), which run Paseo's own
