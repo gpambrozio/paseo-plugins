@@ -21,7 +21,8 @@
  */
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 
-type Paseo = PluginClientContext["paseo"];
+/** Only the agents API is read, so a borrowed host client (`getPaseoClient`) fits too. */
+type Paseo = Pick<PluginClientContext["paseo"], "agents">;
 export type AgentUpdate = Parameters<Parameters<Paseo["agents"]["subscribe"]>[0]>[0];
 type AgentObservation = Awaited<ReturnType<typeof openObservation>>["subscription"];
 
@@ -33,10 +34,17 @@ function openObservation(paseo: Paseo, signal: AbortSignal) {
 }
 
 /**
+ * A client, or a way to get the current one. A borrowed host client (`getPaseoClient`) is released
+ * when its connection is replaced and throws from then on, so a watch on another host asks for it
+ * afresh at each (re)open instead of holding the one it started with.
+ */
+export type PaseoSource = Paseo | (() => Paseo);
+
+/**
  * Calls `onUpdate` for every agent update the daemon sends, for as long as the
  * returned cleanup has not run. The cleanup releases the observation.
  */
-export function watchAgents(paseo: Paseo, onUpdate: (update: AgentUpdate) => void): () => void {
+export function watchAgents(source: PaseoSource, onUpdate: (update: AgentUpdate) => void): () => void {
   const lifetime = new AbortController();
   let observation: AgentObservation | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
@@ -54,6 +62,13 @@ export function watchAgents(paseo: Paseo, onUpdate: (update: AgentUpdate) => voi
   }
 
   function open(): void {
+    let paseo: Paseo;
+    try {
+      paseo = typeof source === "function" ? source() : source;
+    } catch (error) {
+      reopen(error);
+      return;
+    }
     openObservation(paseo, lifetime.signal)
       .then(({ subscription }) => {
         if (lifetime.signal.aborted) {

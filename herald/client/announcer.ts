@@ -18,6 +18,7 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { listAttention, renderSpeech, type AttentionEntry } from "../shared/herald";
 import { DEFAULT_SPEECH, speechSettings, type SpeechSettings } from "../shared/settings";
 import { watchAgents } from "./agents";
+import { heraldHosts } from "./hosts";
 import {
   canPlayAudio,
   canSpeak,
@@ -44,18 +45,28 @@ export function mirrorSettings(values: SpeechSettings): void {
 }
 
 /**
- * Muted on this device only. Module scope so it survives navigating away and
- * back, and nothing more: the settings document is shared by every client of
- * the daemon, which is the wrong place for "not right now, not here".
+ * Muted on this device only, and for every host's announcer at once: the flag lives in the
+ * registry every evaluation of the bundle shares (`client/hosts.ts`), because the panel's mute
+ * button is drawn from one host's bundle while each connected host has an announcer of its own.
+ * Not in the settings document, which every client of the daemon shares — the wrong place for
+ * "not right now, not here". It survives navigating away and back, and nothing more.
  */
-let mutedHere = false;
-
 export function isMutedHere(): boolean {
-  return mutedHere;
+  return heraldHosts.isMuted();
 }
 
 export function setMutedHere(muted: boolean): void {
-  mutedHere = muted;
+  // Muting silences what is being said, not just what comes next — in every registered bundle
+  // (`HeraldHosts.setMuted` reaches each one's `stopPlayback`), and here too in case this one
+  // has not registered.
+  heraldHosts.setMuted(muted);
+  if (muted) stopPlayback();
+}
+
+/** This bundle's own playback: its audio element, and the renderer's Web Speech. */
+function stopPlayback(): void {
+  stopSpeaking();
+  stopAudio();
 }
 
 /** What is said for an entry, or null when there is nothing to say yet or ever. */
@@ -73,6 +84,8 @@ export function speechText(entry: AttentionEntry): string | null {
 
 export interface Announcer {
   stop(): void;
+  /** Stops what is playing now, and leaves the announcer running. */
+  stopPlayback(): void;
   /** Poll now rather than at the next tick. */
   poke(): void;
   readSettings(): Promise<SpeechSettings>;
@@ -134,7 +147,7 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
    * and a control that simply did nothing would have no way to explain itself.
    */
   function blockedMessage(settings: SpeechSettings): string | null {
-    if (mutedHere) return "Herald is muted on this device. Unmute it from the Herald panel.";
+    if (isMutedHere()) return "Herald is muted on this device. Unmute it from the Herald panel.";
     if (!settings.enabled) return "Announcements are off in Settings › Plugins › Herald.";
     switch (speechPlatform()) {
       case "desktop":
@@ -151,10 +164,13 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
    * otherwise. A failed render or a refused playback falls through to the
    * browser voice rather than to silence, and is logged once.
    */
-  async function deliverNow(text: string, settings: SpeechSettings): Promise<void> {
+  async function deliverNow(text: string, settings: SpeechSettings, bypassMute: boolean): Promise<void> {
     // Checked here rather than only at the call site: this runs once per
-    // queued delivery, and a reload can stop the announcer while one waits.
-    if (stopped) return;
+    // queued delivery, and a reload can stop the announcer while one waits —
+    // or the user can mute while it does. Only *Test voice* is exempt from
+    // the mute, since it is how the voice is checked while it is on.
+    const allowed = () => !stopped && (bypassMute || !isMutedHere());
+    if (!allowed()) return;
     if (speechPlatform() === "mobile") {
       vibrate();
       return;
@@ -165,27 +181,30 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
       const voice = engine === "kokoro" ? settings.kokoroVoice : settings.sayVoice;
       try {
         const audio = await client.rpc(renderSpeech, { engine, text, voice, rate });
-        if (stopped) return;
+        if (!allowed()) return;
         await playAudio(`data:${audio.mimeType};base64,${audio.base64}`);
         return;
       } catch (error) {
+        // The render may have failed because this client was unloaded, or taken a while
+        // enough for a mute: either way the browser voice must not take over.
+        if (!allowed()) return;
         if (!warnedSay) {
           warnedSay = true;
           console.warn(`[herald] the daemon's ${engine} voice is unavailable, using the browser voice`, error);
         }
       }
     }
-    if (!canSpeak()) return;
+    if (!canSpeak() || !allowed()) return;
     await speak(text, { voice: settings.voice, rate });
   }
 
-  function deliver(text: string, settings: SpeechSettings): Promise<void> {
+  function deliver(text: string, settings: SpeechSettings, bypassMute = false): Promise<void> {
     const next = chain.then(
       function run() {
-        return deliverNow(text, settings);
+        return deliverNow(text, settings, bypassMute);
       },
       function runAfterFailure() {
-        return deliverNow(text, settings);
+        return deliverNow(text, settings, bypassMute);
       },
     );
     chain = next.catch(() => {});
@@ -254,6 +273,7 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
       stopAudio();
       if (active === announcer) active = null;
     },
+    stopPlayback,
     poke() {
       schedule(0);
     },
@@ -276,9 +296,10 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
     async speakText(text, options) {
       primeSpeech();
       const settings = await readSettings();
-      const blocked = options?.force === true ? null : blockedMessage(settings);
+      const force = options?.force === true;
+      const blocked = force ? null : blockedMessage(settings);
       if (blocked !== null) return blocked;
-      await deliver(text, settings);
+      await deliver(text, settings, force);
       return null;
     },
   };

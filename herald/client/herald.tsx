@@ -5,7 +5,9 @@
  * scrolls that agent's card into view and outlines it.
  *
  * Two sources, joined by agent id in `client/rows.ts` and loaded by
- * `client/waiting.ts`, which the sidebar row reads too. An agent Paseo flags
+ * `client/waiting.ts`, which the sidebar row reads too — and loaded from every connected host, so
+ * a card names its host once there is more than one, opens the agent on that host and is spoken
+ * again by that host's announcer. An agent Paseo flags
  * that Herald has no entry for (an event before the plugin loaded, say) is
  * still listed, with what Paseo knows about the reason — unless the flag is a
  * finished turn, which has nothing left to act on and is left out.
@@ -17,12 +19,23 @@
  */
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
-import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 
 import { getAnnouncer, isMutedHere, setMutedHere, speechText } from "./announcer";
-import { lookOf, relativeTime, rowSubtitle, rowTitle, toneColor, withAlpha, type Row } from "./rows";
-import { focusedAgentId } from "./screen";
+import { heraldHosts, type HeraldReplay } from "./hosts";
+import {
+  lookOf,
+  relativeTime,
+  rowKey,
+  rowSubtitle,
+  rowTitle,
+  toneColor,
+  withAlpha,
+  workspaceKey,
+  type Row,
+} from "./rows";
+import { focusedAgentId, focusedHostId, isFocused } from "./screen";
 import { useWaiting, useWaitingNudges } from "./waiting";
 import { canPlaySpeech, speechPlatform } from "./web";
 
@@ -38,6 +51,30 @@ let openSettingsScreen: ((id: string) => void) | null = null;
 
 export function bindSettingsOpener(open: ((id: string) => void) | null): void {
   openSettingsScreen = open;
+}
+
+/**
+ * What can replay a row on its own host, or null when no Herald runs there. A row is replayed by
+ * its owning host's announcer — its voice, its settings, its daemon's renderer — not the mounted
+ * host's. The mounted host's own announcer is the fallback for its own rows, in case its
+ * registration has not resolved its server id.
+ */
+function replayFor(row: Row, mountedHostId: string): HeraldReplay | null {
+  return heraldHosts.find(row.serverId)?.replay ?? (row.serverId === mountedHostId ? getAnnouncer() : null);
+}
+
+/** Why a row has no summary: Herald's state on its host decides what is worth saying. */
+function noSummaryText(row: Row): string {
+  switch (row.herald) {
+    case "loading":
+      return "Loading the summary…";
+    case "unavailable":
+      return `No summary: Herald on ${row.hostLabel} did not answer.`;
+    case "absent":
+      return `No summary: Herald is not running on ${row.hostLabel}, or is an older version without cross-host summaries.`;
+    case "ok":
+      return "No summary: this happened before Herald was watching this agent.";
+  }
 }
 
 const TEST_SENTENCE = "This is Herald. Your agents will be announced like this.";
@@ -134,6 +171,14 @@ function useStyles({ theme, layout }: PluginScreenProps) {
       pendingText: { color: colors.foregroundMuted, fontSize: 13 },
       cardPressed: { backgroundColor: colors.surface2 },
       cardFocused: { borderColor: colors.accent },
+      hostPill: {
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: separator,
+      },
+      hostText: { color: colors.foregroundMuted, fontSize: 12 },
       speaker: { padding: 4 },
     };
   }, [theme, layout.compact]);
@@ -151,10 +196,14 @@ interface RowCardProps {
   focused: boolean;
   props: PluginScreenProps;
   styles: Styles;
-  onOpen: ((agentId: string) => void) | null;
+  /** Name the row's host: more than one is connected. */
+  showHost: boolean;
+  /** Whether an announcer runs on the row's host to say it again. */
+  canSpeakHere: boolean;
+  onOpen: ((row: Row) => void) | null;
   onSpeak: (row: Row) => void;
   /** Where the card sits in the list, so the screen can scroll a focused one into view. */
-  onPlaced: (agentId: string, y: number) => void;
+  onPlaced: (key: string, y: number) => void;
 }
 
 /**
@@ -162,7 +211,7 @@ interface RowCardProps {
  * the sentence again — beside the title, not at the card's edge, so it is seen. Nested pressables: the speaker takes the touch
  * and the card does not also open.
  */
-function RowCard({ row, title, focused, props, styles, onOpen, onSpeak, onPlaced }: RowCardProps) {
+function RowCard({ row, title, focused, props, styles, showHost, canSpeakHere, onOpen, onSpeak, onPlaced }: RowCardProps) {
   const look = lookOf(row.reason);
   const color = toneColor(props.theme, look.tone);
   const muted = props.theme.colors.foregroundMuted;
@@ -170,7 +219,7 @@ function RowCard({ row, title, focused, props, styles, onOpen, onSpeak, onPlaced
   const subtitle = rowSubtitle(row);
   const spoken = entry === null ? null : speechText(entry);
   // Hidden outright where nothing can play it, rather than offered and failing.
-  const canSpeakRow = canPlaySpeech() && (entry === null || spoken !== null);
+  const canSpeakRow = canPlaySpeech() && canSpeakHere && (entry === null || spoken !== null);
 
   let summaryNode: ReactElement | null;
   if (entry === null) {
@@ -198,10 +247,10 @@ function RowCard({ row, title, focused, props, styles, onOpen, onSpeak, onPlaced
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`Open ${title}`}
+      accessibilityLabel={`Open ${title}${showHost ? ` on ${row.hostLabel}` : ""}`}
       disabled={onOpen === null}
-      onPress={onOpen === null ? undefined : () => onOpen(row.agentId)}
-      onLayout={(event) => onPlaced(row.agentId, event.nativeEvent.layout.y)}
+      onPress={onOpen === null ? undefined : () => onOpen(row)}
+      onLayout={(event) => onPlaced(rowKey(row.serverId, row.agentId), event.nativeEvent.layout.y)}
       style={({ pressed }) => [
         styles.card,
         focused ? styles.cardFocused : null,
@@ -216,6 +265,13 @@ function RowCard({ row, title, focused, props, styles, onOpen, onSpeak, onPlaced
         <Text style={styles.cardTitle} numberOfLines={1}>
           {title}
         </Text>
+        {showHost ? (
+          <View style={styles.hostPill}>
+            <Text style={styles.hostText} numberOfLines={1}>
+              {row.hostLabel}
+            </Text>
+          </View>
+        ) : null}
         {canSpeakRow ? (
           <Pressable
             accessibilityRole="button"
@@ -238,7 +294,9 @@ function RowCard({ row, title, focused, props, styles, onOpen, onSpeak, onPlaced
       {entry === null ? (
         <View style={{ gap: 2 }}>
           <Text style={styles.headline}>{look.label === "Needs you" ? "Waiting for you." : `${look.label}.`}</Text>
-          <Text style={styles.detail}>No summary: this happened before Herald was watching this agent.</Text>
+          <Text style={styles.detail}>
+            {noSummaryText(row)}
+          </Text>
         </View>
       ) : (
         <View style={{ gap: 2 }}>
@@ -261,67 +319,94 @@ function RowCard({ row, title, focused, props, styles, onOpen, onSpeak, onPlaced
 export function HeraldScreen(props: PluginScreenProps) {
   const styles = useStyles(props);
   const toast = useToast();
-  const waiting = useWaiting();
-  useWaitingNudges();
+  const waiting = useWaiting(props.host);
+  useWaitingNudges(props.host);
 
   const rows = waiting.data?.rows ?? null;
+  const definitive = waiting.data?.definitive ?? false;
+  // Spinning only while an answer can still arrive: a terminal error is shown, not waited out.
+  const loading = waiting.error === null && (waiting.data === undefined || (waiting.data.loading && waiting.data.rows.length === 0));
   const workspaceNames = useMemo(() => waiting.data?.workspaceNames ?? {}, [waiting.data]);
   const error = waiting.error === null ? null : errorText(waiting.error);
-  const [muted, setMuted] = useState(isMutedHere());
+  const failures = waiting.data?.failures ?? [];
+  const showHosts = (waiting.data?.hostCount ?? 1) > 1;
+  // The one shared flag, so a second mounted screen follows this one's button and the reverse.
+  const muted = useSyncExternalStore(heraldHosts.subscribeMute, isMutedHere, isMutedHere);
   const [testing, setTesting] = useState(false);
 
   // The agent the popover asked for: scrolled to once per request, when its
   // card has been laid out, and outlined for as long as the param stands.
+  // The card is found by (host, agent), not agent alone: ids repeat across hosts.
+  // One card: a legacy link names an agent but no host. It was opened on one host's route, and
+  // that host — this screen's own — is the one it means, even if another host has a newer agent
+  // with the same id.
+  const mountedHostId = props.host.id;
   const focusId = focusedAgentId(props.params);
+  const focusRow = rows?.find((row) => isFocused(props.params, row, mountedHostId));
+  const focusKey = focusRow === undefined ? null : rowKey(focusRow.serverId, focusRow.agentId);
   const scrollRef = useRef<ScrollView>(null);
   const placed = useRef(new Map<string, number>());
   const scrolledTo = useRef<string | null>(null);
   const scrollToFocus = useCallback(
     function scrollToFocus() {
-      if (focusId === null || scrolledTo.current === focusId) return;
-      const y = placed.current.get(focusId);
+      if (focusKey === null || scrolledTo.current === focusKey) return;
+      const y = placed.current.get(focusKey);
       if (y === undefined) return;
-      scrolledTo.current = focusId;
+      scrolledTo.current = focusKey;
       scrollRef.current?.scrollTo({ y: Math.max(0, y - 8), animated: true });
     },
-    [focusId],
+    [focusKey],
   );
   useEffect(() => {
     if (focusId === null) scrolledTo.current = null;
     scrollToFocus();
   }, [focusId, scrollToFocus]);
   const onPlaced = useCallback(
-    function onPlaced(agentId: string, y: number) {
-      placed.current.set(agentId, y);
-      if (agentId === focusId) scrollToFocus();
+    function onPlaced(key: string, y: number) {
+      placed.current.set(key, y);
+      if (key === focusKey) scrollToFocus();
     },
-    [focusId, scrollToFocus],
+    [focusKey, scrollToFocus],
   );
-  const focusGone = focusId !== null && rows !== null && !rows.some((row) => row.agentId === focusId);
+  // Gone only once the focused agent's own host has answered both reads completely; another
+  // host's answer, or a host that is offline, says nothing about it.
+  const focusHost = focusedHostId(props.params, mountedHostId);
+  const focusGone =
+    focusId !== null &&
+    rows !== null &&
+    focusRow === undefined &&
+    focusHost !== null &&
+    (waiting.data?.completeHosts.includes(focusHost) ?? false);
 
+  // The agent opens on the host it lives on, which is not always the one this screen is drawn from.
   const openAgent = props.navigation?.openAgent;
   const onOpen = useMemo(
-    () => (openAgent === undefined ? null : (agentId: string) => openAgent({ agentId })),
+    () =>
+      openAgent === undefined
+        ? null
+        : (row: Row) => openAgent({ agentId: row.agentId, serverId: row.serverId }),
     [openAgent],
   );
-
   const onSpeak = useCallback(
     async function onSpeak(row: Row) {
-      const announcer = getAnnouncer();
-      if (announcer === null) return;
+      const announcer = replayFor(row, mountedHostId);
+      if (announcer === null) {
+        toast.show(`Herald is not running on ${row.hostLabel}, so it cannot say this again.`, { variant: "info" });
+        return;
+      }
       try {
         const blocked =
           row.entry !== null
             ? await announcer.speakEntry(row.entry)
             : await announcer.speakText(
-                `${row.title?.trim() || workspaceNames[row.workspaceId ?? ""] || "An agent"} is waiting for you.`,
+                `${row.title?.trim() || workspaceNames[workspaceKey(row.serverId, row.workspaceId ?? "")] || "An agent"} is waiting for you.`,
               );
         if (blocked !== null) toast.show(blocked, { variant: "info" });
       } catch (caught) {
         toast.error(errorText(caught));
       }
     },
-    [toast, workspaceNames],
+    [toast, workspaceNames, mountedHostId],
   );
 
   const onTest = useCallback(
@@ -341,9 +426,7 @@ export function HeraldScreen(props: PluginScreenProps) {
   );
 
   const toggleMute = useCallback(() => {
-    const next = !isMutedHere();
-    setMutedHere(next);
-    setMuted(next);
+    setMutedHere(!isMutedHere());
   }, []);
 
   const platform = speechPlatform();
@@ -417,10 +500,22 @@ export function HeraldScreen(props: PluginScreenProps) {
           <Text style={styles.bannerText}>{error}</Text>
         </View>
       )}
+      {failures.map((failure) => (
+        <View key={`${failure.serverId}:${failure.kind}`} style={styles.banner}>
+          <Text style={styles.bannerText}>
+            Could not read {failure.label}: {failure.message}
+          </Text>
+        </View>
+      ))}
       <ScrollView ref={scrollRef} contentContainerStyle={styles.list}>
-        {rows === null ? (
+        {loading ? (
           <View style={styles.empty}>
             <ActivityIndicator color={props.theme.colors.foregroundMuted} />
+          </View>
+        ) : rows === null ? null : rows.length === 0 && !definitive ? (
+          <View style={styles.empty}>
+            <Text style={styles.emptyTitle}>Could not check everything</Text>
+            <Text style={styles.emptyText}>Something did not answer, so this may not be the whole picture. See above.</Text>
           </View>
         ) : rows.length === 0 ? (
           <View style={styles.empty}>
@@ -433,12 +528,14 @@ export function HeraldScreen(props: PluginScreenProps) {
         ) : (
           rows.map((row) => (
             <RowCard
-              key={row.agentId}
+              key={rowKey(row.serverId, row.agentId)}
               row={row}
               title={rowTitle(row, workspaceNames)}
-              focused={row.agentId === focusId}
+              focused={rowKey(row.serverId, row.agentId) === focusKey}
               props={props}
               styles={styles}
+              showHost={showHosts}
+              canSpeakHere={replayFor(row, mountedHostId) !== null}
               onOpen={onOpen}
               onSpeak={onSpeak}
               onPlaced={onPlaced}
