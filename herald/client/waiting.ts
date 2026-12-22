@@ -37,6 +37,7 @@ import {
   mapSettled,
   remoteHostKeys,
   splitHostKey,
+  mountedHostRead,
   type HostState,
   type Settled,
   type Waiting,
@@ -135,10 +136,10 @@ export function useWaiting(host: CurrentHost): WaitingState {
   useSyncExternalStore(heraldHosts.subscribeRoster, heraldHosts.rosterVersion, heraldHosts.rosterVersion);
   useEffect(() => bindRosterInvalidation(queryClient, heraldHosts), [queryClient]);
   // One online roster for every host, the mounted one included: Paseo keeps an installation
-  // across an ordinary socket drop, so the mounted host is left out while it is not online just
-  // as a remote one is. Without a roster (an app without `useHosts`), the mounted host is all there is.
-  const rosterKnown = connected.length > 0;
-  const mountedOnline = !rosterKnown || connected.some((one) => one.serverId === host.id && one.status === "online");
+  // across an ordinary socket drop, so the mounted host is skipped while it is not online just
+  // as a remote one is. Offline hosts are left out altogether — the roster lists every configured
+  // host, asleep or long gone — and never counted or reported. Without a roster (an app without `useHosts`), the mounted host is all there is.
+  const mountedOnline = mountedHostRead(connected, host.id);
   const remotes = CAN_BORROW_HOSTS ? remoteHostKeys(connected, host.id).map(splitHostKey) : [];
   const targets: Target[] = [
     ...(mountedOnline
@@ -218,25 +219,8 @@ export function useWaiting(host: CurrentHost): WaitingState {
       flagsTruncated: flagList.status === "success" && flagList.data.truncated,
       workspaces: settle(results[index * 3 + 1] as QueryResultLike<{ id: string; title: string }[]>),
       attention: settle(results[index * 3 + 2] as QueryResultLike<AttentionEntry[] | null>),
-      offline: false,
     };
   });
-  // A host the roster lists but that is not online is reported, not silently dropped, so an empty
-  // list is never called definitive while one of the app's hosts could not be asked.
-  if (rosterKnown) {
-    connected
-      .filter((one) => one.status !== "online" && (CAN_BORROW_HOSTS || one.serverId === host.id))
-      .forEach((one) => {
-        states.push({
-          serverId: one.serverId,
-          label: one.label,
-          flags: { status: "pending" },
-          workspaces: { status: "pending" },
-          attention: { status: "pending" },
-          offline: true,
-        });
-      });
-  }
   const { waiting, error } = combineWaiting(states);
   return {
     data: waiting ?? undefined,
@@ -255,13 +239,11 @@ export function useWaiting(host: CurrentHost): WaitingState {
  * Kept apart from `useWaiting` so the popover, which lives only while it is
  * open under a row that already listens, does not open a second one.
  */
-
 export function useWaitingNudges(host: CurrentHost): void {
   const paseo = usePaseo();
   const queryClient = useQueryClient();
   const connected = useConnectedHosts();
-  const rosterKnown = connected.length > 0;
-  const mountedOnline = !rosterKnown || connected.some((one) => one.serverId === host.id && one.status === "online");
+  const mountedOnline = mountedHostRead(connected, host.id);
   const remoteKey = (CAN_BORROW_HOSTS ? remoteHostKeys(connected, host.id) : []).join("\u0001");
   const hostId = host.id;
   // The watches this consumer holds, by server id, kept across renders so a change in the set of

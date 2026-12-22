@@ -484,7 +484,7 @@ badge and screen stayed empty. Now the list is read from all of them, and four f
   older Herald without this registry — lists from Paseo's flags alone, its rows marked
   `herald: "absent"`, with no speaker — finished turns included, as flag-only rows, because that Herald may have
   announced them and cannot say otherwise here; the same holds for `"unavailable"`. A finished flag
-  is dropped only when Herald answered (`"ok"`). A registered Herald that did not answer in time is
+  is dropped only when Herald answered (`"ok"`). A registered Herald whose call failed is
   `"unavailable"` and one still being asked is `"loading"`; the cards say which. The registry also
   has `subscribeRoster`/`rosterVersion` (a `useSyncExternalStore` source) reporting *which* host's
   Herald registered or left, so that host's attention query is invalidated at once — only that one,
@@ -534,7 +534,8 @@ badge and screen stayed empty. Now the list is read from all of them, and four f
   host's Herald is still pending. The query cache is TanStack's; there is no manual cache.
 
 The mounted host is filtered by the same online roster as the others: a host the roster lists as not
-online is not queried, is reported as an `"offline"` failure, and is never in `completeHosts`. A focused
+online is skipped, whichever host it is. The roster lists every configured host, so an offline one (a
+laptop asleep, an old entry) is left out entirely and never counted in `hostCount` or reported. A focused
 agent is reported gone only once its own host is in `Waiting.completeHosts`.
 
 The nudges hold one agents observation per online host (`useWaitingNudges`, shared and

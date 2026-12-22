@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import type { AttentionEntry } from "../shared/herald";
 import {
   combineWaiting,
   fetchAllPages,
+  mountedHostRead,
   remoteHostKeys,
   settle,
   splitHostKey,
@@ -403,13 +404,6 @@ describe("combineWaiting: review follow-ups", () => {
     expect(after?.definitive).toBe(true);
   });
 
-  it("reports a host that is not online, and never calls the list definitive while it is", () => {
-    const { waiting } = combineWaiting([host("A"), host("B", { offline: true })]);
-    expect(waiting?.failures).toEqual([{ serverId: "B", label: "Host B", message: "not connected", kind: "offline" }]);
-    expect(waiting?.definitive).toBe(false);
-    expect(waiting?.completeHosts).toEqual(["A"]);
-  });
-
   it("lists only the hosts whose own answers are complete", () => {
     const { waiting } = combineWaiting([
       host("A"),
@@ -419,5 +413,83 @@ describe("combineWaiting: review follow-ups", () => {
       host("E", { attention: { status: "success", data: [], stale: "refresh failed" } }),
     ]);
     expect(waiting?.completeHosts).toEqual(["A"]);
+  });
+});
+
+describe("remoteHostKeys", () => {
+  const hosts = [
+    { serverId: "s2", label: "Box", status: "online" as const },
+    { serverId: "s1", label: "Mac", status: "online" as const },
+    { serverId: "s3", label: "Away", status: "offline" as const },
+    { serverId: "s4", label: "Slow", status: "connecting" as const },
+  ];
+
+  it("lists the other online hosts only, in a stable order", () => {
+    const keys = remoteHostKeys(hosts, "s1");
+    expect(keys.map((key) => splitHostKey(key))).toEqual([{ serverId: "s2", label: "Box" }]);
+    expect(remoteHostKeys([...hosts].reverse(), "s9").map((key) => splitHostKey(key).serverId)).toEqual(["s1", "s2"]);
+  });
+
+  it("is empty with one host, or with no host API at all", () => {
+    expect(remoteHostKeys([hosts[1] as (typeof hosts)[number]], "s1")).toEqual([]);
+    expect(remoteHostKeys([], "s1")).toEqual([]);
+  });
+
+  it("keeps a label that contains the separator whole", () => {
+    const [key] = remoteHostKeys([{ serverId: "s2", label: "a\u0000b", status: "online" }], "s1");
+    expect(splitHostKey(key ?? "")).toEqual({ serverId: "s2", label: "a\u0000b" });
+  });
+});
+
+describe("settle", () => {
+  it("is pending with nothing, success with data, and error without data", () => {
+    expect(settle({ data: undefined, status: "pending", error: null })).toEqual({ status: "pending" });
+    expect(settle({ data: [1], status: "success", error: null })).toEqual({ status: "success", data: [1] });
+    expect(settle({ data: undefined, status: "error", error: new Error("boom") })).toEqual({
+      status: "error",
+      message: "boom",
+    });
+  });
+
+  it("does not let cached data hide a refetch that failed: the data stays, marked stale", () => {
+    expect(settle({ data: [1], status: "error", error: new Error("socket closed") })).toEqual({
+      status: "success",
+      data: [1],
+      stale: "socket closed",
+    });
+  });
+
+  it("stringifies a non-Error failure", () => {
+    expect(settle({ data: undefined, status: "error", error: "plain" })).toEqual({ status: "error", message: "plain" });
+  });
+});
+
+describe("mountedHostRead", () => {
+  const hosts = [
+    { serverId: "s1", label: "Mac", status: "online" as const },
+    { serverId: "s2", label: "Old laptop", status: "offline" as const },
+  ];
+
+  it("reads the mounted host while it is online, and skips it while it is not", () => {
+    expect(mountedHostRead(hosts, "s1")).toBe(true);
+    expect(mountedHostRead(hosts, "s2")).toBe(false);
+    expect(mountedHostRead([{ serverId: "s1", label: "Mac", status: "connecting" }], "s1")).toBe(false);
+  });
+
+  it("reads the mounted host when the app lists no roster", () => {
+    expect(mountedHostRead([], "s1")).toBe(true);
+  });
+
+  it("leaves an empty list definitive: an offline host is never among the hosts combined", () => {
+    // waiting.ts passes only the hosts it reads, so an offline roster entry never reaches combineWaiting.
+    const read = hosts.filter((one) =>
+      one.serverId === "s1" ? mountedHostRead(hosts, "s1") : remoteHostKeys(hosts, "s1").some((key) => splitHostKey(key).serverId === one.serverId),
+    );
+    expect(read.map((one) => one.serverId)).toEqual(["s1"]);
+    const { waiting } = combineWaiting(read.map((one) => host(one.serverId)));
+    expect(waiting?.rows).toEqual([]);
+    expect(waiting?.hostCount).toBe(1);
+    expect(waiting?.definitive).toBe(true);
+    expect(waiting?.failures).toEqual([]);
   });
 });

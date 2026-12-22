@@ -11,23 +11,15 @@ read before you move.
 
 ### Changed
 
-- **Review follow-ups.** A popover that Paseo keeps mounted while the selected host changes can no
-  longer rename the host its bundle serves, and the shared registry hands other bundles only the
-  replay operations a row needs. A finished turn on a host whose Herald cannot be read here (an older
-  Herald, say) stays listed as a flag-only row instead of disappearing. A slow Herald answer is used
-  whenever it arrives instead of being dropped after eight seconds. Hosts that are not online are
-  handled the same way whichever host owns the screen, and a focused agent is called gone only after
-  its own host answered completely. A link saved before 0.9.0 focuses the agent on the host whose
-  route it was opened on. One host disconnecting no longer restarts the other hosts' watches.
-
 - **The panel lists what is waiting on every connected host, not only the one the app is showing.**
   Herald speaks for each connected host, but the sidebar count, its quick list and the screen used to
   read just one, so another host's announcement was spoken and then missing from the panel. The count,
   the list and the screen now cover all online hosts, newest first, name the host on each row when
   more than one is connected, open the agent on the host it lives on, and have that host's Herald
   say it again. A host that cannot be read is named in a banner and does not blank the others; a host
-  without Herald lists what Paseo flags, with no summary. With one host, or an app without the
-  multi-host API, nothing changes. Summaries from another host and the shared mute need that host to
+  without Herald lists what Paseo flags, with no summary, and a finished turn on a host with an older
+  Herald is listed without a summary too. Hosts that are offline are skipped. With one host, or an app
+  without the multi-host API, nothing changes. Summaries from another host and the shared mute need that host to
   run Herald 0.9.0 or newer: an older Herald on another host lists with no summary and keeps its own
   mute. *Mute here* now silences every participating host's announcements on the device and stops
   the clip playing at that moment (audio and browser speech), and a render finishing after the mute no

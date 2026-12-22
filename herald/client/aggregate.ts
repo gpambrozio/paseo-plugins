@@ -34,10 +34,8 @@ export interface HostState {
   flagsTruncated?: boolean;
   /** Workspace id and the title it is currently shown under. Names only: a failure drops nothing. */
   workspaces: Settled<{ id: string; title: string }[]>;
-  /** Herald's entries; BT null BT data means no Herald is known to run there. */
+  /** Herald's entries; `null` data means no Herald is known to run there. */
   attention: Settled<AttentionEntry[] | null>;
-  /** The app lists this host but it is not online, so nothing was asked of it. */
-  offline?: boolean;
 }
 
 export interface HostFailure {
@@ -45,7 +43,7 @@ export interface HostFailure {
   label: string;
   message: string;
   /** Which read fell short: Paseo's agent list, Herald's entries, or an agent list cut short of its end. */
-  kind: "agents" | "herald" | "truncated" | "offline";
+  kind: "agents" | "herald" | "truncated";
 }
 
 export interface Waiting {
@@ -132,10 +130,6 @@ export function combineWaiting(hosts: HostState[]): { waiting: Waiting | null; e
   const completeHosts: string[] = [];
   hosts.forEach((host) => {
     const identity = { serverId: host.serverId, label: host.label };
-    if (host.offline === true) {
-      failures.push({ ...identity, message: "not connected", kind: "offline" });
-      return;
-    }
     const flagsClean =
       host.flags.status === "success" && host.flags.stale === undefined && host.flagsTruncated !== true;
     const attentionClean =
@@ -262,6 +256,15 @@ export function remoteHostKeys(hosts: readonly HostSummary[], currentId: string)
     .filter((host) => host.serverId !== currentId && host.status === "online")
     .map((host) => `${host.serverId}\u0000${host.label}`)
     .sort();
+}
+
+/**
+ * Whether the mounted host is read: always when the app lists no roster, otherwise only while the
+ * roster has it online — the same rule `remoteHostKeys` applies to the other hosts. A host the
+ * roster lists as offline is skipped, never counted and never reported.
+ */
+export function mountedHostRead(hosts: readonly HostSummary[], currentId: string): boolean {
+  return hosts.length === 0 || hosts.some((host) => host.serverId === currentId && host.status === "online");
 }
 
 export function splitHostKey(key: string): { serverId: string; label: string } {
