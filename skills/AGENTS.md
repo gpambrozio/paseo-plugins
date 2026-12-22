@@ -36,11 +36,17 @@ entries there exist because a reviewer proved the code was wrong about the real 
   skill's `SKILL.md` with `mdast-util-from-markdown` and GFM tables, because rewriting the raw text
   with patterns kept disagreeing with the host's parse. The parser packages, `micromark` and its
   tokenizers included, are pinned exactly to what Paseo 0.13.0's `package-lock.json` resolves
-  (`mdast-util-gfm-table` 2.0.0, `micromark` 4.0.2, …): a user's install ignores this folder's
+  (`mdast-util-gfm-table` 2.0.0, `micromark` 4.0.2, …): an npm install ignores this folder's
   lockfile, so only a direct exact pin fixes a transitive parser version. When raising
   `requirements.paseo`, re-check every pin against that release's lockfile and move `COMMIT` and the
   hashes in `test/paseo-markdown.ts`, which runs that release's own source preparation in the tests.
   Never import the types-only `mdast` package from reachable code.
+- **A Git install gets those `dependencies` only from `build`.** The daemon installs `dependencies`
+  for an npm install, but for a Git install it compiles the checkout as it is and runs nothing but
+  the manifest's `build`, so without `build` the client bundle fails with `Could not resolve
+  "mdast-util-from-markdown"`. `build` runs `npm ci --omit=dev --ignore-scripts` against this
+  folder's lockfile. npm does not ship that lockfile, so `publish.yml` drops `build` from the npm
+  copy of the manifest; keep the two together.
 - **Anything the host might turn into an image or a workspace link is shown as plain text.** Paseo
   strips HTML wrappers and re-parses what is left, and links path-like prose and code spans against
   the workspace, so `client/skill-markdown.ts` does not rewrite HTML or guess at paths: such a
