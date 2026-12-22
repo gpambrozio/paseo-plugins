@@ -94,15 +94,21 @@ function Frame({
     }),
     [theme, padding],
   );
-  // Popover: SDK sheet-aware ScrollView with edge padding that owns only the
-  // skill list. The popover pins its header row and search bar above it, so
-  // swipes scroll the list instead of being captured by the sheet. No wrapper
-  // flex column.
+  // Popover: the search bar (`header`) stays pinned above the skill list,
+  // which scrolls inside the plugin's own sheet-aware SDK ScrollView — the
+  // host's documented popover pattern: `flex: 1` + `minHeight: 0` wrapper
+  // with a `flex: 1` ScrollView, inside the host's surface capped at 440.
+  // A plain RN ScrollView inside would fight the host bottom sheet's
+  // gestures.
   if (frame === "popover") {
     return (
-      <View style={{ flex: 1, paddingHorizontal: padding }}>
+      <View style={{ flex: 1, minHeight: 0, paddingHorizontal: padding }}>
         {header}
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding }}>
+        <ScrollView
+          style={{ flex: 1 }}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ paddingBottom: padding }}
+        >
           {children}
         </ScrollView>
       </View>
@@ -440,24 +446,19 @@ export function SkillBrowser({
   padding,
   agentId,
   onInvoked,
-  search: searchProp,
-  onSearchChange,
 }: {
   theme: Theme;
   frame: SkillBrowserFrame;
   padding: number;
   agentId: string;
   onInvoked: () => void;
-  search?: string;
-  onSearchChange?: (value: string) => void;
 }) {
   // Only a liveness check — the browser reads everything else off the query,
   // whose own hook is what tracks `cwd`.
   const agentCwd = useAgent(agentId, (snapshot) => snapshot.cwd);
-  const [searchState, setSearchState] = useState("");
-  // Popover drives search externally; screen owns it internally.
-  const search = searchProp !== undefined ? searchProp : searchState;
-  const setSearch = searchProp !== undefined ? onSearchChange ?? (() => {}) : setSearchState;
+  // Kept across a detail round trip: the browser never unmounts between the
+  // list and a detail opened from it, only swaps what it renders.
+  const [search, setSearch] = useState("");
   // Discovered entries are addressed by their stable id; reported ones have no id
   // and are addressed by name, which the server guarantees is unique across both
   // reported buckets.

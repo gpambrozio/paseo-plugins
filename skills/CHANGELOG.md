@@ -13,14 +13,22 @@ read before you move.
 
 - **Raises the minimum Paseo version to 0.20.0.** The popover's scrolling fix needs plugin-owned
   scroll: the host only hands the plugin a bounded, non-scrolling canvas from 0.20.0 on, so the
-  plugin renders its own sheet-aware SDK ScrollView with edge padding over the list. On
+  plugin renders its own ScrollView over the list. On
   0.13.0–0.19.x the host already scrolls and pads popover content, so this version will not load
   there — it would double-scroll instead. The pinned SDK moved with it: `@getpaseo/plugin`,
-  `@getpaseo/client` and `@getpaseo/protocol` are now pinned to 0.20.0 exactly.
+  `@getpaseo/client` and `@getpaseo/protocol` are now pinned to 0.20.0 exactly. The list now
+  scrolls on mobile too — root and wrapper use `flex: 1` + `minHeight: 0` inside the host's
+  440-point-capped surface, so they never collapse under a shrink-to-fit popover — instead of
+  rendering nothing but the search bar.
 - **Moves the Markdown test fixture to Paseo 0.20.0** (`packages/app/src/` at commit
   `9859141ab5edeee07ab516303b527d9da64e7d6a`, hash-checked in `test/paseo-markdown.ts`) and
   re-checks its parser pins against Paseo 0.20.0's lockfile — all unchanged
   (`mdast-util-from-markdown` 2.0.3, `micromark` 4.0.2, …).
+- **The popover's search bar no longer sits over a detail, and the first tap after focusing it
+  works.** The search bar renders only with the skill list — opening a skill detail takes it
+  away, and going back restores it with its text. And with the keyboard up, the first tap on a
+  result now opens it instead of only dismissing the keyboard
+  (`keyboardShouldPersistTaps="handled"` on the popover's ScrollView).
 
 ## [0.5.1] — 2026-12-21
 

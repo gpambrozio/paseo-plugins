@@ -1,7 +1,7 @@
 import type { PluginButtonContentProps, PluginHostProps } from "@getpaseo/plugin/client";
-import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
-import { useCallback, useMemo, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import { useCallback, useMemo } from "react";
+import { Pressable, Text, View } from "react-native";
 
 import { SkillBrowser } from "./browser";
 
@@ -19,10 +19,12 @@ const PADDING = 12;
  * pill hands in the one call the header needs. Built once per client entry, not
  * per pill: the target arrives in the props.
  *
- * Plain content — header (title + Open Tab) + skill list. The popover Frame
- * (in browser.tsx) owns the sheet-aware SDK ScrollView with edge padding, so
- * swipes scroll the list instead of being captured by the host bottom sheet.
- * No wrapper flex column, no nested ScrollView.
+ * Plain content — a header row above the browser, whose popover Frame (in
+ * browser.tsx) pins the search bar over its own sheet-aware SDK ScrollView so
+ * only the skill list scrolls. Root and wrapper are `flex: 1` + `minHeight: 0`
+ * — the host's documented popover pattern — inside the host's surface, which
+ * caps at 440 points on every platform (anchored popover on desktop, bottom
+ * sheet on mobile).
  */
 export function createSkillsPopover(openTab: (target: SkillsTabTarget) => void) {
   return function SkillsPopover(props: PluginButtonContentProps) {
@@ -61,7 +63,6 @@ function SkillsPopoverBody({
         flexWrap: "nowrap" as const,
         alignItems: "center" as const,
         justifyContent: "space-between" as const,
-        marginBottom: PADDING,
       },
       title: { color: theme.colors.foreground, fontSize: 15, flexShrink: 1 },
       open: {
@@ -75,16 +76,6 @@ function SkillsPopoverBody({
         marginLeft: "auto" as const,
       },
       openLabel: { color: theme.colors.accentForeground, fontSize: 13 },
-      search: {
-        color: theme.colors.foreground,
-        backgroundColor: theme.colors.surface0,
-        borderWidth: 1,
-        borderColor: theme.colors.foregroundMuted,
-        borderRadius: 8,
-        paddingHorizontal: 12,
-        paddingVertical: 8,
-        marginBottom: PADDING,
-      },
     }),
     [theme],
   );
@@ -94,12 +85,8 @@ function SkillsPopoverBody({
     close();
   }, [openTab, close, workspaceId, agentId]);
 
-  const [search, setSearch] = useState("");
-
-  const isDesktop = Platform.OS !== "ios" && Platform.OS !== "android";
-
   return (
-    <View style={isDesktop ? { flex: 1 } : null}>
+    <View style={{ flex: 1, minHeight: 0 }}>
       <View style={{ padding: PADDING }}>
         <View style={styles.header}>
           {/* A compact layout presents this as a sheet the host already titles. */}
@@ -124,8 +111,6 @@ function SkillsPopoverBody({
         padding={PADDING}
         agentId={agentId}
         onInvoked={close}
-        search={search}
-        onSearchChange={setSearch}
       />
     </View>
   );

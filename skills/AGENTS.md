@@ -85,21 +85,22 @@ entries there exist because a reviewer proved the code was wrong about the real 
   tab** button) both call `openPanel`. Remove both and the panel exists but cannot be opened.
 - **The panel and the pill's popover are one browser.** `client/browser.tsx` owns the list, the
   search, both detail screens and the invoke; `SkillsPanel` and the popover only frame it and say
-  what happens after a send — the panel moves to the agent's tab, the popover calls `close()`. The popover root is plain content: header row (title left + Open Tab button right, always
-  rendered on same line) + search bar + skill list. The header and search bar sit pinned above
-  `SkillBrowser`, outside its ScrollView; only the list scrolls, inside a popover Frame that owns
-  the sheet-aware SDK ScrollView (@getpaseo/plugin/client/ui, not react-native — the host bottom
-  sheet uses @gorhom and plain RN ScrollView fights its gestures) with edge padding. Desktop
-  `flex: 1` fills the bounded surface (~440 tall desktop; bottom sheet bounds content mobile).
-  Title and Open Tab button inline (no-wrap row). No wrapper flex column, no nested ScrollView,
-  no `Dimensions`/`Platform` height hacks. Its size is the host's: 280–420 wide and at most 440 tall,
-  hardcoded in the app, with no size field in the button descriptor to raise it. The popover's
-  skill detail also leaves out the path and **Copy path**, which only the tab shows.
-- **The popover pins its header row and search bar above `SkillBrowser`; only the skill list
-  scrolls, inside its sheet-aware SDK ScrollView with edge padding.** So a detail opened from far
-  down the list starts at the top because `detailLines` caps the popover's detail (description
-  and `SKILL.md` excerpt) to fit inside the 440-point surface, leaving no room to scroll past it
-  so the offset clamps to 0. Anything added to that detail has to keep it under that height.
+  what happens after a send — the panel moves to the agent's tab, the popover calls `close()`.
+- **In the popover, only the skill list scrolls.** The popover root renders its header row
+  (title left, **Open tab** right, one no-wrap line), then `SkillBrowser`, whose popover Frame
+  pins the search bar above its own ScrollView — the sheet-aware SDK one
+  (`@getpaseo/plugin/client/ui`; the host bottom sheet uses @gorhom and a plain react-native
+  ScrollView fights its gestures). Root and wrapper are `flex: 1` + `minHeight: 0` — the
+  host's documented popover pattern — inside the host's surface, which caps at 440 points on
+  every platform (anchored popover on desktop, bottom sheet on mobile). Title and Open Tab
+  button inline (no-wrap row); no wrapper flex column beyond that root, no nested ScrollView,
+  no `Dimensions`/`Platform` height hacks.
+- **A detail always opens at the top of the popover, with the list's search kept.** Switching to
+  a detail unmounts the list's Frame and mounts the detail's, so no scroll offset carries over,
+  and the search text lives in `SkillBrowser`'s state, which survives the round trip. The search
+  bar itself renders only with the list. `detailLines` still caps the popover's detail
+  (description and `SKILL.md` excerpt) so a long one stays compact inside the surface; anything
+  added to that detail has to keep it under that height.
 - **A send outlives the screen that started it.** The user can go back, pick another skill, or
   close and reopen the popover before `send` answers, and the popover's `close()` is not scoped to
   one opening. `sendInvocation` (`client/invoke.ts`) reports success only while the detail that
