@@ -7,6 +7,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-skills` and tagged here, so a version is something to install and a line to
 read before you move.
 
+## [0.5.2] — 2026-12-22
+
+### Changed
+
+- **Raises the minimum Paseo version to 0.20.0.** The popover's scrolling fix needs plugin-owned
+  scroll: the host only hands the plugin a bounded, non-scrolling canvas from 0.20.0 on, so the
+  plugin renders its own sheet-aware SDK ScrollView with edge padding over the list. On
+  0.13.0–0.19.x the host already scrolls and pads popover content, so this version will not load
+  there — it would double-scroll instead. The pinned SDK moved with it: `@getpaseo/plugin`,
+  `@getpaseo/client` and `@getpaseo/protocol` are now pinned to 0.20.0 exactly.
+
 ## [0.5.1] — 2026-12-21
 
 ### Changed

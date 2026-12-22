@@ -72,10 +72,14 @@ entries there exist because a reviewer proved the code was wrong about the real 
   Block scalar content is literal YAML, quotes included; stripping them corrupts real skills.
 - **`agent.commands()` is detected structurally, not trusted from the types.** The `paseo` object
   comes from the daemon's bundled client, not this folder's `node_modules`, so what the types
-  declare and what the object has are two different questions. `requirements.paseo: ">=0.9.0"` now
-  guarantees a daemon well past the `0.7.0-beta.2` that added the method, so `supportsCommands()` in
-  `server/resolve/reported.ts` is belt and braces rather than load-bearing — but it costs one
-  `typeof` and it documents that the boundary is a runtime one. Keep it.
+  declare and what the object has are two different questions. `requirements.paseo: ">=0.20.0"` now
+  guarantees a daemon that hands plugins a non-scrolling bounded canvas (the host flipped
+  `PluginPopoverSurface` to `scrollable={false}` in 0.20.0), so the popover owns its ScrollView over
+  the skill list while the header and search stay pinned above it. On 0.13.0–0.19.x the host already
+  scrolls and pads popover content, so this version will not load there — it would double-scroll
+  instead. `@getpaseo/plugin`, `@getpaseo/client` and `@getpaseo/protocol` are pinned to 0.20.0 exactly.
+  `supportsCommands()` in `server/resolve/reported.ts` stays belt and braces rather than load-bearing
+  — it costs one `typeof` and documents that the boundary is a runtime one. Keep it.
 - **Nothing in Paseo enumerates registered panels.** `addWorkspacePanel` registers the tab type
   only; the panel is reachable because the Command Center item and the pill's popover (its **Open
   tab** button) both call `openPanel`. Remove both and the panel exists but cannot be opened.

@@ -2,7 +2,7 @@
   "id": "skills",
   "description": "Lists the skills an agent can use, renders each SKILL.md, and invokes it",
   "requirements": {
-    "paseo": ">=0.13.0"
+    "paseo": ">=0.20.0"
   },
   "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]]
 }

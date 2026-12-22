@@ -1,6 +1,6 @@
 {
   "name": "@gpambrozio/paseo-skills",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Paseo plugin: lists the skills an agent can use, shows where each comes from, renders its SKILL.md, and invokes it",
   "license": "MIT",
   "homepage": "https://github.com/gpambrozio/paseo-plugins/tree/main/skills",
@@ -29,9 +29,9 @@
     "test": "vitest run --passWithNoTests"
   },
   "devDependencies": {
-    "@getpaseo/client": "0.13.0",
-    "@getpaseo/plugin": "0.13.0",
-    "@getpaseo/protocol": "0.13.0",
+    "@getpaseo/client": "0.20.0",
+    "@getpaseo/plugin": "0.20.0",
+    "@getpaseo/protocol": "0.20.0",
     "@tanstack/react-query": "^5.102.8",
     "@types/node": "^26.5.0",
     "@types/react": "~19.2.0",
