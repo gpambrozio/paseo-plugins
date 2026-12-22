@@ -115,15 +115,6 @@ function SkillsPopoverBody({
             <Icon name="Maximize2" size={13} color={theme.colors.accentForeground} />
           </Pressable>
         </View>
-        <TextInput
-          style={styles.search}
-          value={search}
-          onChangeText={setSearch}
-          placeholder="Search skills"
-          placeholderTextColor={theme.colors.foregroundMuted}
-          autoCorrect={false}
-          autoCapitalize="none"
-        />
       </View>
       {/* The composer under this popover is already the agent's, so a successful
           invoke only has to get out of the way of the turn it started. */}

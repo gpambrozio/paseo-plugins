@@ -98,7 +98,7 @@ function Frame({
   // flex column.
   if (frame === "popover") {
     return (
-      <ScrollView contentContainerStyle={{ padding }}>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding }}>
         {children}
       </ScrollView>
     );
@@ -634,9 +634,7 @@ export function SkillBrowser({
       ) : null}
     </>
   );
-  // Popover pins the search bar above (in popover.tsx), so only the list
-  // scrolls here; screen keeps the search bar inside its own frame.
-  const content = frame === "popover" ? list : <>{searchBar}{list}</>;
+  const content = <>{searchBar}{list}</>;
   return (
     <Frame frame={frame} theme={theme} padding={padding}>
       {content}
