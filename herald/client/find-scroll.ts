@@ -32,6 +32,12 @@ export interface ActiveScrollTarget {
   navTick: number;
 }
 
+/** Find is open but nothing matches right now — a refresh may bring a match back. */
+export interface NoMatchTarget {
+  match: null;
+  navTick: number;
+}
+
 interface GenValue<T> {
   value: T;
   gen: number;
@@ -202,9 +208,12 @@ export function computeMatchScrollY(
 }
 
 export interface FindScrollTracker {
-  /** Updates card/list/expansion/compact metadata and returns whether to scroll now or wait for layout. */
+  /**
+   * Updates card/list/expansion/compact metadata and returns whether to scroll now or wait for layout.
+   * `null` means find is closed and forgets manual scrolling; a `NoMatchTarget` keeps it.
+   */
   syncTarget(
-    target: ActiveScrollTarget | null,
+    target: ActiveScrollTarget | NoMatchTarget | null,
     rows: readonly RowLayoutSignature[],
     compact: boolean,
     measureDom?: () => VerticalRect | null,
@@ -427,7 +436,7 @@ export function createFindScrollTracker(): FindScrollTracker {
   }
 
   function syncTarget(
-    target: ActiveScrollTarget | null,
+    target: ActiveScrollTarget | NoMatchTarget | null,
     rows: readonly RowLayoutSignature[],
     compact: boolean,
     measureDom?: () => VerticalRect | null,
@@ -507,21 +516,25 @@ export function createFindScrollTracker(): FindScrollTracker {
     prevCompact = compact;
 
     if (target === null) {
-      activeTarget = null;
-      activeNavTick = null;
-      userScrolled = false;
-      lastScrolledY = null;
+      clearTarget();
       return { scrollY: null, awaitingLayout: false };
     }
 
     const explicitNav = activeNavTick === null || target.navTick !== activeNavTick;
-    activeTarget = target;
     activeNavTick = target.navTick;
-
     if (explicitNav) {
       userScrolled = false;
       lastScrolledY = null;
     }
+
+    if (target.match === null) {
+      activeTarget = null;
+      lastScrolledY = null;
+      return { scrollY: null, awaitingLayout: false };
+    }
+
+    const firstMatchAfterGap = activeTarget === null;
+    activeTarget = target;
 
     const targetIndex = rows.findIndex((row) => row.rowKey === target.match.rowKey);
     const prevTargetIndex = prevIndexByRow.get(target.match.rowKey) ?? -1;
@@ -533,7 +546,7 @@ export function createFindScrollTracker(): FindScrollTracker {
       compactChanged ||
       (oldTargetSig !== undefined && newTargetSig !== undefined && oldTargetSig.key !== newTargetSig.key);
 
-    if (!explicitNav && !aboveChanged && !selfChanged) {
+    if (!explicitNav && !firstMatchAfterGap && !aboveChanged && !selfChanged) {
       return {
         scrollY: null,
         awaitingLayout: !userScrolled && isActiveAwaitingLayout(),

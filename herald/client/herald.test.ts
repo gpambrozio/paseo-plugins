@@ -1296,6 +1296,54 @@ describe("HeraldScreen review round 2 fixes", () => {
     screen.unmount();
   });
 
+  it("does not pull a user who scrolled away back when the only match goes and another arrives", () => {
+    platformState.OS = "web";
+    const card = (agentId: string, workspaceTitle: string, headline: string) =>
+      makeEntry({ agentId, workspaceTitle, headline, detail: null });
+    const place = (title: string, y: number) => {
+      const parts = cardParts(getCard(screen, title));
+      emitLayout(getCard(screen, title), { y, height: 120 });
+      emitLayout(parts.bodyView, { y: 40, height: 40 });
+      emitLayout(parts.headlineText, { y: 0, height: 20 });
+    };
+
+    waitingState.rows = joinRows([card("a1", "First", "needle one")], [], LOCAL_HOST);
+    const screen = mountScreen();
+    screen.act(() => {
+      emitLayout(getScrollView(screen), { y: 0, width: 500, height: 400 });
+      (getScrollView(screen).props.onContentSizeChange as (w: number, h: number) => void)(500, 1200);
+      (getFindButton(screen).props.onPress as () => void)();
+    });
+    screen.act(() => {
+      (getFindInput(screen).props.onChangeText as (text: string) => void)("needle");
+    });
+    screen.act(() => place("First", 340));
+    expect(screen.scrollCalls.length).toBeGreaterThan(0);
+
+    screen.emitWheel();
+    const scrollCount = screen.scrollCalls.length;
+
+    waitingState.rows = joinRows([card("a2", "Second", "nothing")], [], LOCAL_HOST);
+    screen.rerender();
+    expect(getFindStatusText(screen)).toBe("No matches");
+
+    waitingState.rows = joinRows([card("a3", "Third", "needle two")], [], LOCAL_HOST);
+    screen.rerender();
+    expect(getFindStatusText(screen)).toBe("1 of 1");
+    screen.act(() => {
+      place("Third", 340);
+      vi.advanceTimersByTime(100);
+    });
+    expect(screen.scrollCalls.length).toBe(scrollCount);
+
+    screen.act(() => {
+      (getButton(screen, "Next match").props.onPress as () => void)();
+    });
+    expect(screen.scrollCalls.length).toBeGreaterThan(scrollCount);
+
+    screen.unmount();
+  });
+
   it("handles two hosts with the same agentId for titles, popover jump, open, replay, host search, and summary messages", async () => {
     platformState.OS = "web";
     const openAgent = vi.fn();

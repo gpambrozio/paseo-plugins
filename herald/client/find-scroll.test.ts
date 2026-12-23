@@ -304,6 +304,78 @@ describe("createFindScrollTracker", () => {
     expect(afterStep.scrollY).toBe(268);
   });
 
+  it("keeps manual scrolling across a gap with no matches until the next find action", () => {
+    const k1 = rowKey(HOST_A, "a1");
+    const row = buildRowLayoutSignature(k1, texts({ headline: "needle here" }), "ready", {
+      title: false,
+      subtitle: false,
+      detail: false,
+    });
+    const target = (navTick: number) => ({
+      match: match({ field: "headline", start: 0, end: 6 }),
+      fieldText: "needle here",
+      navTick,
+    });
+    const setup = () => {
+      const tracker = createFindScrollTracker();
+      tracker.recordViewportLayout(380, 400);
+      tracker.recordContentSizeChange(380, 1200);
+      tracker.syncTarget(null, [row], false);
+      tracker.recordCardLayout(k1, { y: 300, height: 120 });
+      tracker.recordGroupLayout(k1, "body", 40);
+      tracker.recordFieldLayout(k1, "headline", "body", { y: 0, height: 20 });
+      return tracker;
+    };
+    const still = { scrollY: null, awaitingLayout: false };
+
+    // Scrolled away before the gap.
+    const before = setup();
+    expect(before.syncTarget(target(1), [row], false).scrollY).toBe(268);
+    before.markUserScrolled();
+    before.syncTarget({ match: null, navTick: 1 }, [row], false);
+    expect(before.syncTarget(target(1), [row], false)).toEqual(still);
+    expect(before.syncTarget(target(2), [row], false).scrollY).toBe(268);
+
+    // Scrolled away during the gap, for a query that matched nothing at first.
+    const during = setup();
+    during.syncTarget({ match: null, navTick: 1 }, [row], false);
+    during.markUserScrolled();
+    expect(during.syncTarget(target(1), [row], false)).toEqual(still);
+
+    // A new query with no match yet forgets the scrolling done under the old one.
+    const requeried = setup();
+    requeried.syncTarget(target(1), [row], false);
+    requeried.markUserScrolled();
+    requeried.syncTarget({ match: null, navTick: 2 }, [row], false);
+    expect(requeried.syncTarget(target(2), [row], false).scrollY).toBe(268);
+
+    // Closing find forgets it too.
+    const closed = setup();
+    closed.syncTarget(target(1), [row], false);
+    closed.markUserScrolled();
+    closed.syncTarget(null, [row], false);
+    expect(closed.syncTarget(target(1), [row], false).scrollY).toBe(268);
+  });
+
+  it("scrolls to a match that arrives after a gap when the user has not scrolled", () => {
+    const tracker = createFindScrollTracker();
+    tracker.recordViewportLayout(380, 400);
+    tracker.recordContentSizeChange(380, 1200);
+    const k1 = rowKey(HOST_A, "a1");
+    const row = buildRowLayoutSignature(k1, texts({ headline: "needle here" }), "ready", {
+      title: false,
+      subtitle: false,
+      detail: false,
+    });
+    const target = { match: match({ field: "headline", start: 0, end: 6 }), fieldText: "needle here", navTick: 1 };
+
+    tracker.syncTarget({ match: null, navTick: 1 }, [], false);
+    expect(tracker.syncTarget(target, [row], false)).toEqual({ scrollY: null, awaitingLayout: true });
+    tracker.recordCardLayout(k1, { y: 300, height: 120 });
+    tracker.recordGroupLayout(k1, "body", 40);
+    expect(tracker.recordFieldLayout(k1, "headline", "body", { y: 0, height: 20 })).toBe(268);
+  });
+
   it("tracks two hosts with the same agentId independently by rowKey", () => {
     const tracker = createFindScrollTracker();
     tracker.recordViewportLayout(380, 400);
