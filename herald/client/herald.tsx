@@ -101,6 +101,9 @@ function replayFor(row: Row, mountedHostId: string): HeraldReplay | null {
   return heraldHosts.find(row.serverId)?.replay ?? (row.serverId === mountedHostId ? getAnnouncer() : null);
 }
 
+/** Extends the header buttons' touch area, since compact ones are small; sideways only to the middle of the 8 px gap. */
+const TOOL_BUTTON_HIT_SLOP = { top: 8, bottom: 8, left: 4, right: 4 };
+
 const TEST_SENTENCE = "This is Herald. Your agents will be announced like this.";
 
 function errorText(error: unknown): string {
@@ -141,7 +144,8 @@ function useStyles({ theme, layout }: PluginScreenProps) {
         flexDirection: "row" as const,
         alignItems: "center" as const,
         gap: 6,
-        paddingHorizontal: 10,
+        // Five icon buttons, the title and the count have to fit a 320 px screen.
+        paddingHorizontal: layout.compact ? 5 : 10,
         paddingVertical: 6,
         borderRadius: 8,
         borderWidth: 1,
@@ -245,7 +249,9 @@ function useStyles({ theme, layout }: PluginScreenProps) {
         gap: 8,
       },
       cardTop: { flexDirection: "row" as const, alignItems: "center" as const, gap: 8 },
-      cardTitle: { color: colors.foreground, fontSize: 15, fontWeight: "600" as const, flexShrink: 1 },
+      // An expanded title takes its own line when the pills beside it leave too little room.
+      cardTopExpanded: { flexWrap: "wrap" as const },
+      cardTitle: { color: colors.foreground, fontSize: 15, fontWeight: "600" as const, flexShrink: 1, minWidth: 0 },
       cardMeta: { color: colors.foregroundMuted, fontSize: 12 },
       reasonPill: {
         flexDirection: "row" as const,
@@ -465,7 +471,7 @@ function RowCard({
       ]}
     >
       <View
-        style={styles.cardTop}
+        style={[styles.cardTop, titleExpanded ? styles.cardTopExpanded : null]}
         onLayout={(event) => onGroupPlaced(key, "top", event.nativeEvent.layout.y)}
       >
         <View
@@ -837,10 +843,11 @@ export function HeraldScreen(props: PluginScreenProps) {
   }, [activeMatch, rows, showHosts, workspaceNames]);
 
   useEffect(() => {
-    const target =
-      findOpen && activeMatch !== null && activeMatchText !== null
+    const target = !findOpen
+      ? null
+      : activeMatch !== null && activeMatchText !== null
         ? { match: activeMatch, fieldText: activeMatchText, navTick: findNavTick }
-        : null;
+        : { match: null, navTick: findNavTick };
     const result = scrollTracker.syncTarget(target, rowSignatures, props.layout.compact, measureActiveDom);
     if (result.scrollY !== null) {
       applyMatchScroll(result.scrollY);
@@ -1023,6 +1030,7 @@ export function HeraldScreen(props: PluginScreenProps) {
               accessibilityRole="button"
               accessibilityLabel={muted ? "Unmute on this device" : "Mute on this device"}
               onPress={toggleMute}
+              hitSlop={TOOL_BUTTON_HIT_SLOP}
               style={styles.toolButton}
             >
               <Icon name={muted ? "VolumeX" : "Volume2"} size={14} color={foreground} />
@@ -1035,6 +1043,7 @@ export function HeraldScreen(props: PluginScreenProps) {
               accessibilityLabel="Test voice"
               onPress={() => void onTest()}
               disabled={testing}
+              hitSlop={TOOL_BUTTON_HIT_SLOP}
               style={styles.toolButton}
             >
               <Icon name="Play" size={14} color={foreground} />
@@ -1047,6 +1056,7 @@ export function HeraldScreen(props: PluginScreenProps) {
           accessibilityLabel="Find in Herald"
           accessibilityState={{ selected: findOpen }}
           onPress={toggleFind}
+          hitSlop={TOOL_BUTTON_HIT_SLOP}
           style={[styles.toolButton, findOpen ? styles.toolButtonActive : null]}
         >
           <Icon name="Search" size={14} color={findOpen ? props.theme.colors.accent : foreground} />
@@ -1055,6 +1065,7 @@ export function HeraldScreen(props: PluginScreenProps) {
           accessibilityRole="button"
           accessibilityLabel="Refresh"
           onPress={() => void waiting.refetch()}
+          hitSlop={TOOL_BUTTON_HIT_SLOP}
           style={styles.toolButton}
         >
           <Icon name="RefreshCw" size={14} color={foreground} />
@@ -1064,6 +1075,7 @@ export function HeraldScreen(props: PluginScreenProps) {
             accessibilityRole="button"
             accessibilityLabel="Herald settings"
             onPress={() => openSettingsScreen?.("herald")}
+            hitSlop={TOOL_BUTTON_HIT_SLOP}
             style={styles.toolButton}
           >
             <Icon name="Settings" size={14} color={foreground} />

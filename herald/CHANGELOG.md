@@ -7,6 +7,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-herald` and tagged here, so a version is something to install and a line to
 read before you move.
 
+## [0.10.0] — 2026-12-23
+
+### Added
+
+- **Find text in the Herald panel.** Press ⌘F (Ctrl+F on Linux and Windows) or tap the search icon in
+  the header and type: every match is highlighted, on the cards of every connected host, and a counter
+  says which one you are on. Return or the arrows step through them and scroll each into view, and a
+  long command or title opens up when the match is inside it. The list stays where you put it if you
+  scroll away while agents come and go, until you step or search again. Escape closes it.
+
 ## [0.9.0] — 2026-12-13
 
 ### Changed
