@@ -6,11 +6,10 @@ import {
   ActivityIndicator,
   Platform,
   Pressable,
-  ScrollView,
   Text,
-  TextInput,
   View,
 } from "react-native";
+import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import type { z } from "zod";
 
 import { invocationText, sendInvocation } from "./invoke";
@@ -55,9 +54,9 @@ function groupBySource(skills: Skill[]): Array<{ label: string; skills: Skill[] 
 
 /**
  * Where the browser is drawn. The panel is a whole tab, so it scrolls and
- * paints its own background. A composer pill's popover is a host surface that
- * already scrolls, pads and paints, so the browser draws only its content there:
- * a second scroll view inside the host's would fight it for the gesture.
+ * paints its own background. The popover pins the header row and search bar
+ * above the list; only the list scrolls, inside the popover's ScrollView.
+ * The screen frame scrolls everything in its own.
  */
 export type SkillBrowserFrame = "screen" | "popover";
 
@@ -65,12 +64,9 @@ export type SkillBrowserFrame = "screen" | "popover";
  * How many lines a detail screen's long texts get in each frame; `undefined` is
  * all of them.
  *
- * The popover's pages share the host's one scroll view, and nothing in the
- * plugin API can move its offset — so a detail opened from far down a long list
- * would keep that offset and open with its back link, arguments and Invoke out
- * of view. Capping the detail keeps it within the popover's height, which leaves
- * the host no room to scroll: the offset falls back to the top, and the list
- * returned to from there starts at the top too. The Skills tab shows it all.
+ * The popover owns its own ScrollView now, so detail content scrolls inside it
+ * instead of fighting the host's offset; capping keeps long details from
+ * overflowing the surface. The Skills tab shows it all.
  */
 function detailLines(frame: SkillBrowserFrame) {
   return frame === "popover"
@@ -82,11 +78,13 @@ function Frame({
   frame,
   theme,
   padding,
+  header,
   children,
 }: {
   frame: SkillBrowserFrame;
   theme: Theme;
   padding: number;
+  header?: ReactNode;
   children: ReactNode;
 }) {
   const styles = useMemo(
@@ -96,7 +94,27 @@ function Frame({
     }),
     [theme, padding],
   );
-  if (frame === "popover") return <View>{children}</View>;
+  // Popover: the search bar (`header`) stays pinned above the skill list,
+  // which scrolls inside the plugin's own sheet-aware SDK ScrollView — the
+  // host's documented popover pattern: `flex: 1` + `minHeight: 0` wrapper
+  // with a `flex: 1` ScrollView, inside the host's surface — 440 points on the desktop
+  // popover, 80% of the window height on the mobile bottom sheet.
+  // A plain RN ScrollView inside would fight the host bottom sheet's
+  // gestures.
+  if (frame === "popover") {
+    return (
+      <View style={{ flex: 1, minHeight: 0, paddingHorizontal: padding }}>
+        {header}
+        <ScrollView
+          style={{ flex: 1 }}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ paddingBottom: padding }}
+        >
+          {children}
+        </ScrollView>
+      </View>
+    );
+  }
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       {children}
@@ -439,6 +457,8 @@ export function SkillBrowser({
   // Only a liveness check — the browser reads everything else off the query,
   // whose own hook is what tracks `cwd`.
   const agentCwd = useAgent(agentId, (snapshot) => snapshot.cwd);
+  // Kept across a detail round trip: the browser never unmounts between the
+  // list and a detail opened from it, only swaps what it renders.
   const [search, setSearch] = useState("");
   // Discovered entries are addressed by their stable id; reported ones have no id
   // and are addressed by name, which the server guarantees is unique across both
@@ -551,17 +571,19 @@ export function SkillBrowser({
   // renders that and says where it came from rather than refusing outright.
   const scanned = query.data?.scanned ?? false;
 
-  return (
-    <Frame frame={frame} theme={theme} padding={padding}>
-      <TextInput
-        style={styles.search}
-        value={search}
-        onChangeText={setSearch}
-        placeholder="Search skills"
-        placeholderTextColor={theme.colors.foregroundMuted}
-        autoCorrect={false}
-        autoCapitalize="none"
-      />
+  const searchBar = (
+    <TextInput
+      style={styles.search}
+      value={search}
+      onChangeText={setSearch}
+      placeholder="Search skills"
+      placeholderTextColor={theme.colors.foregroundMuted}
+      autoCorrect={false}
+      autoCapitalize="none"
+    />
+  );
+  const list = (
+    <>
       {scanned ? null : (
         <Text style={styles.groupNote}>
           Skill files are only scanned for Claude, Codex, and Hermes. Everything below is what the{" "}
@@ -617,6 +639,16 @@ export function SkillBrowser({
           onSelect={(name) => setSelected({ kind: "reported", name })}
         />
       ) : null}
+    </>
+  );
+  return (
+    <Frame
+      frame={frame}
+      theme={theme}
+      padding={padding}
+      header={frame === "popover" ? searchBar : undefined}
+    >
+      {frame === "popover" ? list : <>{searchBar}{list}</>}
     </Frame>
   );
 }

@@ -35,7 +35,7 @@ entries there exist because a reviewer proved the code was wrong about the real 
 - **`skills` is the one plugin with runtime `dependencies`.** `client/skill-markdown.ts` parses a
   skill's `SKILL.md` with `mdast-util-from-markdown` and GFM tables, because rewriting the raw text
   with patterns kept disagreeing with the host's parse. The parser packages, `micromark` and its
-  tokenizers included, are pinned exactly to what Paseo 0.13.0's `package-lock.json` resolves
+  tokenizers included, are pinned exactly to what Paseo 0.20.0's `package-lock.json` resolves
   (`mdast-util-gfm-table` 2.0.0, `micromark` 4.0.2, …): an npm install ignores this folder's
   lockfile, so only a direct exact pin fixes a transitive parser version. When raising
   `requirements.paseo`, re-check every pin against that release's lockfile and move `COMMIT` and the
@@ -72,26 +72,35 @@ entries there exist because a reviewer proved the code was wrong about the real 
   Block scalar content is literal YAML, quotes included; stripping them corrupts real skills.
 - **`agent.commands()` is detected structurally, not trusted from the types.** The `paseo` object
   comes from the daemon's bundled client, not this folder's `node_modules`, so what the types
-  declare and what the object has are two different questions. `requirements.paseo: ">=0.9.0"` now
-  guarantees a daemon well past the `0.7.0-beta.2` that added the method, so `supportsCommands()` in
-  `server/resolve/reported.ts` is belt and braces rather than load-bearing — but it costs one
-  `typeof` and it documents that the boundary is a runtime one. Keep it.
+  declare and what the object has are two different questions. `requirements.paseo: ">=0.20.0"` now
+  guarantees a daemon that hands plugins a non-scrolling bounded canvas (the host flipped
+  `PluginPopoverSurface` to `scrollable={false}` in 0.20.0), so the popover owns its ScrollView over
+  the skill list while the header and search stay pinned above it. On 0.13.0–0.19.x the host already
+  scrolls and pads popover content, so this version will not load there — it would double-scroll
+  instead. `@getpaseo/plugin`, `@getpaseo/client` and `@getpaseo/protocol` are pinned to 0.20.0 exactly.
+  `supportsCommands()` in `server/resolve/reported.ts` stays belt and braces rather than load-bearing
+  — it costs one `typeof` and documents that the boundary is a runtime one. Keep it.
 - **Nothing in Paseo enumerates registered panels.** `addWorkspacePanel` registers the tab type
   only; the panel is reachable because the Command Center item and the pill's popover (its **Open
   tab** button) both call `openPanel`. Remove both and the panel exists but cannot be opened.
 - **The panel and the pill's popover are one browser.** `client/browser.tsx` owns the list, the
   search, both detail screens and the invoke; `SkillsPanel` and the popover only frame it and say
-  what happens after a send — the panel moves to the agent's tab, the popover calls `close()`. The
-  popover is a host surface that already scrolls and pads, so `frame="popover"` draws a plain
-  `View`; a `ScrollView` inside it would fight the host's for the gesture. Its size is the host's:
-  280–420 wide and at most 440 tall, hardcoded in the app, with no size field in the button
-  descriptor to raise it. The popover's skill detail also leaves out the path and **Copy path**,
-  which only the tab shows.
-- **The popover's pages share the host's one scroll offset**, and no plugin API moves it. A detail
-  opened from far down the list would keep the list's offset and open with its back link and
-  Invoke out of view, so `detailLines` caps the popover's detail (description and `SKILL.md`
-  excerpt) to fit inside the 440-point surface: with nothing left to scroll, the offset falls back
-  to the top. Anything added to that detail has to keep it under that height.
+  what happens after a send — the panel moves to the agent's tab, the popover calls `close()`.
+- **In the popover, only the skill list scrolls.** The popover root renders its header row
+  (title left, **Open tab** right, one no-wrap line), then `SkillBrowser`, whose popover Frame
+  pins the search bar above its own ScrollView — the sheet-aware SDK one
+  (`@getpaseo/plugin/client/ui`; the host bottom sheet uses @gorhom and a plain react-native
+  ScrollView fights its gestures). Root and wrapper are `flex: 1` + `minHeight: 0` — the
+  host's documented popover pattern — inside the host's surface, which caps the anchored desktop
+  popover at 440 points and the mobile bottom sheet at 80% of the window height. Title and Open Tab
+  button inline (no-wrap row); no wrapper flex column beyond that root, no nested ScrollView,
+  no `Dimensions`/`Platform` height hacks.
+- **A detail always opens at the top of the popover, with the list's search kept.** Switching to
+  a detail unmounts the list's Frame and mounts the detail's, so no scroll offset carries over,
+  and the search text lives in `SkillBrowser`'s state, which survives the round trip. The search
+  bar itself renders only with the list. `detailLines` still caps the popover's detail
+  (description and `SKILL.md` excerpt) so a long one stays compact inside the surface; anything
+  added to that detail has to keep it under that height.
 - **A send outlives the screen that started it.** The user can go back, pick another skill, or
   close and reopen the popover before `send` answers, and the popover's `close()` is not scoped to
   one opening. `sendInvocation` (`client/invoke.ts`) reports success only while the detail that

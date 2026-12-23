@@ -113,12 +113,12 @@ function isEmittable(url: string): boolean {
   );
 }
 
-// The file extensions Paseo 0.13 links on their own (`assistant-file-links/extensions.ts`).
+// The file extensions Paseo 0.20.0 links on their own (`assistant-file-links/extensions.ts`).
 const FILE_EXTENSIONS =
-  "astro|bash|c|cc|cjs|cpp|cs|css|cts|cxx|env|fish|go|gql|gradle|graphql|h|hpp|htm|html|ini|java|" +
+  "astro|bash|c|cc|cjs|cpp|cs|css|csv|cts|cxx|env|fish|go|gql|gradle|graphql|h|hpp|htm|html|ini|java|" +
   "js|json|jsonc|jsx|kt|kts|less|lock|lua|md|mdx|mjs|mts|php|proto|py|rb|rs|sass|scss|sh|sql|" +
   "svelte|swift|toml|ts|tsx|txt|vue|xml|yaml|yml|zsh";
-// Typographic, CJK and fullwidth punctuation that newer Paseo (0.21.3, `markdown/source.ts`)
+// Typographic, CJK and fullwidth punctuation that Paseo (0.20.0, `markdown/source.ts`)
 // treats as the edge of a path or URL, as in `See “README.md”`. Treating it as an edge here too
 // only finds more, never fewer, of the paths an older host would see.
 const BOUNDARY =
@@ -148,14 +148,14 @@ const FILE_LIKE = new RegExp(
 // A name starting with a dot at the start of a code span, after a space, a separator or an
 // opening quote or bracket: `.gitignore`, `config/.editorconfig`, `.git/`, `...args`. Paseo
 // links a whole code span like that whatever its extension; it does not link them in prose. Any
-// character may follow the dot, punctuation included: `config/.「設定」` is a file to Paseo 0.13.
+// character may follow the dot, punctuation included: `config/.「設定」` is a file to Paseo 0.20.0.
 const DOT_NAME = new RegExp(String.raw`(?:^|[\s\\/"'\x60(\[{<${BOUNDARY}])\.\S`);
 
 /**
  * True when the host might turn some of `text` (prose, or with `code` a code span's content) into
  * a file link. The host recognises paths in plain prose and whole code spans that look like
  * paths, and resolves relative ones against the workspace. This is deliberately broader than the
- * host's grammar (the tests check it against Paseo 0.13's): a false alarm only shows a block as
+ * host's grammar (the tests check it against Paseo 0.20.0's): a false alarm only shows a block as
  * plain text. A lone `and/or` is not a path to the host, and not to this.
  */
 function mayLinkFile(text: string, code: boolean): boolean {

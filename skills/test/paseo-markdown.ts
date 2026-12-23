@@ -1,9 +1,9 @@
 /**
- * Paseo 0.13.0's own Markdown source preparation, for the tests only.
+ * Paseo 0.20.0's own Markdown source preparation, for the tests only.
  *
  * `client/skill-markdown.ts` is only right if Paseo, given its output, finds no image to load and
  * nothing to link into the workspace. Rather than model that, the tests run Paseo's code: the
- * files in `paseo-0.13.0/` are copied unchanged from the commit the `v0.13.0` tag points at (see
+ * files in `paseo-0.20.0/` are copied unchanged from the commit the `v0.20.0` tag points at (see
  * its README and LICENSE), so the tests need no network. Each is checked against its SHA-256
  * here, then written to `skills/.paseo-host/` (ignored by git) with its `@/` imports pointed at
  * each other, the only change made to them.
@@ -16,16 +16,20 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-/** `v0.13.0` of getpaseo/paseo. */
-const COMMIT = "d34d17a9072149320ace35ec2a2e5c7dcd992cb3";
+/** `v0.20.0` of getpaseo/paseo. */
+const COMMIT = "9859141ab5edeee07ab516303b527d9da64e7d6a";
 const FILES: Readonly<Record<string, string>> = {
   "components/markdown/source.ts":
-    "2560735bf882cbaaaca16b093a30b23a05614ceccf47ab04c615fcb272954f83",
-  "components/markdown/html.ts": "acd338bddb5fad4ab7ea926049ad479cc2514e29bc5a4a3453aab07c9c0d9106",
+    "2f8a73650ec4cb340a2fec3d11d1b3ad865465333b369bd4fc6a51185dbafdea",
+  "components/markdown/html.ts": "7e745728b79f51ca61d496b5ac0a20c7c0c35f488c19cbd2dd24ba5187b61117",
+  "components/markdown/math.ts":
+    "3e85d0c40226be579380603b8da27d99a73a77ab4ae22d3130b773da6d7cb19a",
+  "components/markdown/block-scan.ts":
+    "7484938eef938e66ba88fe8337dbd7d29b69d428f6c258c66d780ea6688ae6c1",
   "assistant-file-links/parse.ts":
-    "76030cad24a3a27f35d52e02ebf8fe79ee71ddd5957dcf0825b0928841d4c2da",
+    "c7a4a08d253de068b79a628796a6aee473fdf47e8744a953b353c3e2e28c0251",
   "assistant-file-links/extensions.ts":
-    "7788cc8240b69d350d45604cee7ec63dcbd39f2877918cf89b07be088fea6693",
+    "c150264f519cc53a45195fcdfe5519b69d395839cee52ccc8a9ef0ad1a6eb386",
   "utils/path.ts": "c6f480cb78071a64a618b428fab1d9dc630eca901244ec8473efa5d2c54ee3e2",
 };
 /** The app's `@/` alias, resolved by hand. The `assistant-file-links` index pulls in React. */
@@ -36,7 +40,7 @@ const ALIASES: Readonly<Record<string, string>> = {
 };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const ORIGINALS = join(HERE, "paseo-0.13.0", "src");
+const ORIGINALS = join(HERE, "paseo-0.20.0", "src");
 const CACHE = join(HERE, "..", ".paseo-host", COMMIT, "src");
 
 export type PreparedMarkdown = {
@@ -60,7 +64,7 @@ function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-/** Paseo 0.13.0's `prepareMarkdownSource`, exactly as the app runs it. */
+/** Paseo 0.20.0's `prepareMarkdownSource`, exactly as the app runs it. */
 export async function loadPaseoMarkdown(): Promise<PaseoMarkdown> {
   for (const [path, hash] of Object.entries(FILES)) {
     let text = await readFile(join(ORIGINALS, path), "utf8");

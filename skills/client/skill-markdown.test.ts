@@ -27,7 +27,7 @@ vi.mock("mdast-util-from-markdown", async (importOriginal) => {
   };
 });
 
-/** Paseo 0.13.0's own `prepareMarkdownSource`, downloaded and hash-checked (see the helper). */
+/** Paseo 0.20.0's own `prepareMarkdownSource`, downloaded and hash-checked (see the helper). */
 const paseo = await loadPaseoMarkdown();
 
 const PATH = "/home/me/.claude/skills/demo/SKILL.md";
@@ -59,7 +59,7 @@ const parseGfm = (markdown: string) =>
   }) as unknown as Node;
 
 /**
- * What Paseo 0.13.0 does with one Markdown segment: its `prepareMarkdownSource` (HTML
+ * What Paseo 0.20.0 does with one Markdown segment: its `prepareMarkdownSource` (HTML
  * normalisation with its block boundaries and code protection, then image collection) runs on it
  * exactly as the app runs it. From the result: the images it would decode on mount, the links in
  * the source it renders, and every file link its link recognition would add, in prose (outside
@@ -406,6 +406,11 @@ describe("text the host would link into the workspace is shown as plain text", (
     }
   });
 
+  it("keeps a CSV name as written, in prose and in a code span", () => {
+    expectInert("Read sales.csv first.");
+    expectInert("Read `sales.csv` first.");
+  });
+
   it("keeps paths inside link text, which the host does not scan", () => {
     expect(prepare("[references/guide.md](references/guide.md)")).toBe(
       `[references/guide.md](${DIR}/references/guide.md)`,
@@ -470,7 +475,7 @@ describe("text the host would link into the workspace is shown as plain text", (
         .map((mark) => `a/.${mark}x`),
     ];
     for (const token of tokens) {
-      // Paseo 0.13's own classification of the whole code span: a file in the workspace.
+      // Paseo 0.20.0's own classification of the whole code span: a file in the workspace.
       const classified = paseo.classifyAssistantFileLink(token, { workspaceRoot: WORKSPACE });
       expect(classified?.kind, token).toBeDefined();
       expect(classified?.kind, token).not.toBe("external");
@@ -492,9 +497,9 @@ describe("text the host would link into the workspace is shown as plain text", (
     expect(prepare(body)).toBe(body);
   });
 
-  it("treats typographic and CJK quotes as the edge of a path, as newer Paseo does", () => {
-    // Paseo 0.21.3 (`markdown/source.ts`) ends a prose path at these; 0.13 reads them as part
-    // of the word. Either way the block is shown as written.
+  it("treats typographic and CJK quotes as the edge of a path, as Paseo does", () => {
+    // Paseo 0.20.0 (`markdown/source.ts`) ends a prose path at these; older hosts read them as
+    // part of the word. Either way the block is shown as written.
     const quotes = [
       ["“", "”"],
       ["‘", "’"],

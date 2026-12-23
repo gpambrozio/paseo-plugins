@@ -9,11 +9,15 @@ shows what its running session reports.
 
 ## Install
 
-Requires the [Paseo](https://paseo.sh) CLI and a running daemon, both **0.13.0 or newer** — as well
-as the app you view the panel in, which checks the version itself. Paseo 0.9–0.12 refuses 0.5.0 and
-later; on those, pin the last compatible release:
+Requires the [Paseo](https://paseo.sh) CLI and a running daemon, both **0.20.0 or newer** — as well
+as the app you view the panel in, which checks the version itself. On older Paseo, pin the last
+compatible release:
 
 ```bash
+# Paseo 0.13–0.19
+paseo plugin install npm:@gpambrozio/paseo-skills@0.5.0
+
+# Paseo 0.9–0.12
 paseo plugin install npm:@gpambrozio/paseo-skills@0.4.0
 ```
 
@@ -25,7 +29,7 @@ That is the shortest route on **Paseo 0.9 or newer**, which installs plugins str
 `@<version>` to pin one. On 0.8, install the last release that supported it from this repository instead:
 
 ```bash
-paseo plugin add gpambrozio/paseo-plugins --path skills
+paseo plugin add gpambrozio/paseo-plugins --path skills --ref skills/v0.1.3
 ```
 
 This repository holds five plugins, hence `--path`. The daemon clones it under `$PASEO_HOME/plugins`

@@ -7,6 +7,37 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-skills` and tagged here, so a version is something to install and a line to
 read before you move.
 
+## [0.6.0] — 2026-12-22
+
+### Changed
+
+- **The composer pill's popover now scrolls.** It used to draw plain content into a host
+  surface that did not scroll at all — on desktop or mobile a long skill list ran off the
+  bottom of the surface with no way to move it, and opening a skill detail far down the list
+  hid its back link and **Invoke**. The popover Frame now renders a sheet-aware SDK ScrollView
+  that owns only the skill list, while the header row (title + **Open tab**) and search bar
+  stay pinned above it, so a detail always opens at the top of the surface — 440 points tall on
+  the desktop popover, 80% of the window height on the mobile bottom sheet.
+- **Raises the minimum Paseo version to 0.20.0.** The popover's scrolling fix needs plugin-owned
+  scroll: the host only hands the plugin a bounded, non-scrolling canvas from 0.20.0 on, so the
+  plugin renders its own ScrollView over the list. On
+  0.13.0–0.19.x the host already scrolls and pads popover content, so this version will not load
+  there — it would double-scroll instead. The pinned SDK moved with it: `@getpaseo/plugin`,
+  `@getpaseo/client` and `@getpaseo/protocol` are now pinned to 0.20.0 exactly. The list now
+  scrolls on mobile too — root and wrapper use `flex: 1` + `minHeight: 0` inside the host's
+  surface (440 points on the desktop popover, 80% of the window height on the mobile sheet), so
+  they never collapse under a shrink-to-fit popover — instead of rendering nothing but the
+  search bar.
+- **Moves the Markdown test fixture to Paseo 0.20.0** (`packages/app/src/` at commit
+  `9859141ab5edeee07ab516303b527d9da64e7d6a`, hash-checked in `test/paseo-markdown.ts`) and
+  re-checks its parser pins against Paseo 0.20.0's lockfile — all unchanged
+  (`mdast-util-from-markdown` 2.0.3, `micromark` 4.0.2, …).
+- **The popover's search bar no longer sits over a detail, and the first tap after focusing it
+  works.** The search bar renders only with the skill list — opening a skill detail takes it
+  away, and going back restores it with its text. And with the keyboard up, the first tap on a
+  result now opens it instead of only dismissing the keyboard
+  (`keyboardShouldPersistTaps="handled"` on the popover's ScrollView).
+
 ## [0.5.0] — 2026-12-13
 
 ### Changed
