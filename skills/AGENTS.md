@@ -91,8 +91,8 @@ entries there exist because a reviewer proved the code was wrong about the real 
   pins the search bar above its own ScrollView — the sheet-aware SDK one
   (`@getpaseo/plugin/client/ui`; the host bottom sheet uses @gorhom and a plain react-native
   ScrollView fights its gestures). Root and wrapper are `flex: 1` + `minHeight: 0` — the
-  host's documented popover pattern — inside the host's surface, which caps at 440 points on
-  every platform (anchored popover on desktop, bottom sheet on mobile). Title and Open Tab
+  host's documented popover pattern — inside the host's surface, which caps the anchored desktop
+  popover at 440 points and the mobile bottom sheet at 80% of the window height. Title and Open Tab
   button inline (no-wrap row); no wrapper flex column beyond that root, no nested ScrollView,
   no `Dimensions`/`Platform` height hacks.
 - **A detail always opens at the top of the popover, with the list's search kept.** Switching to

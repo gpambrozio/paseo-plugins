@@ -97,7 +97,8 @@ function Frame({
   // Popover: the search bar (`header`) stays pinned above the skill list,
   // which scrolls inside the plugin's own sheet-aware SDK ScrollView — the
   // host's documented popover pattern: `flex: 1` + `minHeight: 0` wrapper
-  // with a `flex: 1` ScrollView, inside the host's surface capped at 440.
+  // with a `flex: 1` ScrollView, inside the host's surface — 440 points on the desktop
+  // popover, 80% of the window height on the mobile bottom sheet.
   // A plain RN ScrollView inside would fight the host bottom sheet's
   // gestures.
   if (frame === "popover") {

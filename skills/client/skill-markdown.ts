@@ -115,7 +115,7 @@ function isEmittable(url: string): boolean {
 
 // The file extensions Paseo 0.20.0 links on their own (`assistant-file-links/extensions.ts`).
 const FILE_EXTENSIONS =
-  "astro|bash|c|cc|cjs|cpp|cs|css|cts|cxx|env|fish|go|gql|gradle|graphql|h|hpp|htm|html|ini|java|" +
+  "astro|bash|c|cc|cjs|cpp|cs|css|csv|cts|cxx|env|fish|go|gql|gradle|graphql|h|hpp|htm|html|ini|java|" +
   "js|json|jsonc|jsx|kt|kts|less|lock|lua|md|mdx|mjs|mts|php|proto|py|rb|rs|sass|scss|sh|sql|" +
   "svelte|swift|toml|ts|tsx|txt|vue|xml|yaml|yml|zsh";
 // Typographic, CJK and fullwidth punctuation that Paseo (0.20.0, `markdown/source.ts`)

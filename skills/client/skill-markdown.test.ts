@@ -406,6 +406,11 @@ describe("text the host would link into the workspace is shown as plain text", (
     }
   });
 
+  it("keeps a CSV name as written, in prose and in a code span", () => {
+    expectInert("Read sales.csv first.");
+    expectInert("Read `sales.csv` first.");
+  });
+
   it("keeps paths inside link text, which the host does not scan", () => {
     expect(prepare("[references/guide.md](references/guide.md)")).toBe(
       `[references/guide.md](${DIR}/references/guide.md)`,
