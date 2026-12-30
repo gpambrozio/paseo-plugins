@@ -25,6 +25,7 @@ import type {
 
 import {
   announceKeyFor,
+  normalizeProviderModel,
   type AttentionEntry,
   type AttentionReason,
   type HeraldConfig,
@@ -34,6 +35,7 @@ import { isAgentRunning } from "./liveness";
 import type { AttentionStore } from "./store";
 import { readEndedTurn } from "./turn";
 import { HELPER_TITLE, type Summary, type SummaryRequest, type SummarizerDeps } from "./summarize";
+import type { ProviderHealthTracker } from "./provider-health";
 import { createWorkspaceTitleLookup, type WorkspaceTitleLookup } from "./workspaces";
 import {
   describePermission,
@@ -57,6 +59,8 @@ export interface HookDeps {
   /** What was said in the turn that ended; the event carries none of it. */
   readTurn?: (paseo: PaseoApi, agentId: string, turnId: string | null) => Promise<AgentTimelineItem[]>;
   now?: () => Date;
+  /** Shared health tracker for pre-flight checks and cooldowns. */
+  health?: ProviderHealthTracker;
   /** How many helpers may be writing at once; more agents than this wait their turn. */
   maxConcurrent?: number;
   /**
@@ -247,6 +251,34 @@ export function registerHooks(server: PluginLifecycleRegistration, deps: HookDep
       return;
     }
     const paseo: PaseoApi = context.paseo;
+    if (normalizeProviderModel(config.summarizer.provider) === null) {
+      // Saved primary model is invalid/suppressed: do not spawn any helper or
+      // fall back to defaults/alternate pools.
+      const invalid: AttentionEntry = {
+        ...base,
+        summary: {
+          status: "failed",
+          error: 'Invalid summary model configured; expected "provider/model" format.',
+          fallback: fallbackSpeech(base),
+        },
+      };
+      if (reason === "finished") {
+        const generation = generationOf(agent.id);
+        void outran(agent.id, generation, paseo, true)
+          .then((stale) => {
+            if (stale) return;
+            deps.store.upsert(invalid);
+            void publish(paseo, invalid);
+          })
+          .catch((error: unknown) => {
+            console.error(`[herald] could not check liveness for agent ${agent.id}:`, error);
+          });
+        return;
+      }
+      deps.store.upsert(invalid);
+      void publish(paseo, invalid);
+      return;
+    }
     const pending: AttentionEntry = { ...base, summary: { status: "pending" } };
     deps.store.upsert(pending);
     void publish(paseo, pending);
@@ -280,6 +312,9 @@ export function registerHooks(server: PluginLifecycleRegistration, deps: HookDep
           {
             paseo,
             provider: config.summarizer.provider,
+            fallbackProviders: config.summarizer.fallbackProviders,
+            openaiCompatibleFallback: config.summarizer.openaiCompatibleFallback,
+            ...(deps.health === undefined ? {} : { health: deps.health }),
             timeoutMs: config.summarizer.timeoutMs,
             prompt: config.summarizer.prompt,
             deleteHelper: config.cleanup.deleteHelpers,

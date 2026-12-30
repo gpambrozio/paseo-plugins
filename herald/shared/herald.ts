@@ -190,9 +190,68 @@ export const DEFAULT_SUMMARY_PROMPT = [
   'Reply with exactly one JSON object shaped like {"speech": "..."} — the key must be "speech", no code fences, nothing before or after it.',
 ].join("\n");
 
+/** Maximum number of configured fallback pools to bound retry latency and queue-slot hold time. */
+export const MAX_SUMMARIZER_FALLBACKS = 8;
+
+const CONTROL_CHAR_RE = /[\r\n\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+/**
+ * Normalizes and validates a `provider/model` selection using the Paseo SDK's
+ * first-slash split so model IDs containing `/` (e.g. `openrouter/openai/gpt-4o-mini`)
+ * stay valid while blank, whitespace-only, bare-model, control-char, or half-empty entries fail.
+ */
+export function normalizeProviderModel(selection: string): string | null {
+  if (CONTROL_CHAR_RE.test(selection)) return null;
+  const trimmed = selection.trim();
+  const separator = trimmed.indexOf("/");
+  if (separator <= 0 || separator === trimmed.length - 1) return null;
+  const provider = trimmed.slice(0, separator);
+  const model = trimmed.slice(separator + 1);
+  if (provider.trim() === "" || model.trim() === "") return null;
+  if (provider !== provider.trim() || model !== model.trim()) return null;
+  if (/\s/.test(provider)) return null;
+  return trimmed;
+}
+
+export const ProviderModelSchema = z
+  .string()
+  .refine((value) => !CONTROL_CHAR_RE.test(value), {
+    message: 'Expected "provider/model" format',
+  })
+  .trim()
+  .refine((value) => normalizeProviderModel(value) !== null, {
+    message: 'Expected "provider/model" format',
+  });
+
+export const OpenAiCompatibleFallbackSchema = z.object({
+  baseUrl: z
+    .string()
+    .trim()
+    .url()
+    .refine((u) => /^https?:\/\//i.test(u), { message: "Expected http:// or https:// URL" }),
+  model: z
+    .string()
+    .trim()
+    .min(1)
+    .refine((value) => !CONTROL_CHAR_RE.test(value), { message: "Invalid model name" }),
+  apiKeyEnv: z.string().trim().min(1).optional(),
+  apiKey: z.string().optional(),
+});
+export type OpenAiCompatibleFallback = z.infer<typeof OpenAiCompatibleFallbackSchema>;
+
+/**
+ * Ordered alternate `provider/model` pools tried when the primary hits quota or billing.
+ * Empty by default so operators opt in to pools configured on their daemon.
+ */
+export const DEFAULT_SUMMARIZER_FALLBACKS: readonly string[] = [];
+
 export const DEFAULT_SUMMARIZER = {
   /** `provider/model`, the format the Paseo SDK takes. */
   provider: "claude/claude-haiku-4-5",
+  /** Ordered alternate `provider/model` values after provider-level failures on the primary. */
+  fallbackProviders: [...DEFAULT_SUMMARIZER_FALLBACKS],
+  /** Optional direct OpenAI-compatible HTTP endpoint tried only after all Paseo pools fail. */
+  openaiCompatibleFallback: null as OpenAiCompatibleFallback | null,
   /** How long one summary may take before it is given up on and the fallback is used. */
   timeoutMs: 90_000,
   /** The template the helper's prompt is rendered from. */
@@ -238,15 +297,21 @@ export const DEFAULT_ANNOUNCE: Record<AnnounceKey, boolean> = {
  * `.default()` value as-is without parsing it, which is why the defaults are
  * complete objects rather than `{}`.
  */
-export const HeraldConfigSchema = z.object({
-  summarizer: z
-    .object({
-      provider: z.string().min(1).default(DEFAULT_SUMMARIZER.provider),
-      timeoutMs: z.number().int().min(10_000).max(600_000).default(DEFAULT_SUMMARIZER.timeoutMs),
-      /** Blank is not an error: `buildPrompt` reads it as "use the default". */
-      prompt: z.string().default(DEFAULT_SUMMARY_PROMPT),
-    })
-    .default(DEFAULT_SUMMARIZER),
+export const FallbackProvidersSchema = z
+  .array(ProviderModelSchema)
+  .max(MAX_SUMMARIZER_FALLBACKS);
+
+export const SummarizerTimeoutSchema = z.number().int().min(10_000).max(600_000);
+
+const summarizerCommonShape = {
+  fallbackProviders: FallbackProvidersSchema.default(() => [...DEFAULT_SUMMARIZER_FALLBACKS]),
+  openaiCompatibleFallback: OpenAiCompatibleFallbackSchema.nullable().default(null),
+  timeoutMs: SummarizerTimeoutSchema.default(DEFAULT_SUMMARIZER.timeoutMs),
+  /** Blank is not an error: `buildPrompt` reads it as "use the default". */
+  prompt: z.string().default(DEFAULT_SUMMARY_PROMPT),
+};
+
+const sharedConfigShape = {
   announce: z
     .object({
       question: z.boolean().default(true),
@@ -255,22 +320,47 @@ export const HeraldConfigSchema = z.object({
       finished: z.boolean().default(true),
       error: z.boolean().default(true),
     })
-    .default(DEFAULT_ANNOUNCE),
+    .default(() => ({ ...DEFAULT_ANNOUNCE })),
   subagents: z
     .object({
       announce: z.boolean().default(DEFAULT_SUBAGENTS.announce),
     })
-    .default(DEFAULT_SUBAGENTS),
+    .default(() => ({ ...DEFAULT_SUBAGENTS })),
   cleanup: z
     .object({
       deleteHelpers: z.boolean().default(DEFAULT_CLEANUP.deleteHelpers),
     })
-    .default(DEFAULT_CLEANUP),
+    .default(() => ({ ...DEFAULT_CLEANUP })),
+};
+
+export const HeraldConfigSchema = z.object({
+  summarizer: z
+    .object({
+      provider: ProviderModelSchema.default(DEFAULT_SUMMARIZER.provider),
+      ...summarizerCommonShape,
+    })
+    .default(() => ({ ...DEFAULT_SUMMARIZER, fallbackProviders: [...DEFAULT_SUMMARIZER_FALLBACKS] })),
+  ...sharedConfigShape,
 });
 export type HeraldConfig = z.infer<typeof HeraldConfigSchema>;
 
+/**
+ * Read-side schema permits `summarizer.provider: ""` so an invalid primary
+ * saved on disk suppresses helper dispatch without resetting saved announcement
+ * preferences or weakening `writeConfig`.
+ */
+export const ReadHeraldConfigSchema = z.object({
+  summarizer: z
+    .object({
+      provider: z.union([ProviderModelSchema, z.literal("")]).default(DEFAULT_SUMMARIZER.provider),
+      ...summarizerCommonShape,
+    })
+    .default(() => ({ ...DEFAULT_SUMMARIZER, fallbackProviders: [...DEFAULT_SUMMARIZER_FALLBACKS] })),
+  ...sharedConfigShape,
+});
+
 export const DEFAULT_CONFIG: HeraldConfig = {
-  summarizer: { ...DEFAULT_SUMMARIZER },
+  summarizer: { ...DEFAULT_SUMMARIZER, fallbackProviders: [...DEFAULT_SUMMARIZER.fallbackProviders] },
   announce: { ...DEFAULT_ANNOUNCE },
   subagents: { ...DEFAULT_SUBAGENTS },
   cleanup: { ...DEFAULT_CLEANUP },
@@ -279,7 +369,7 @@ export const DEFAULT_CONFIG: HeraldConfig = {
 export const readConfig = defineRpc({
   name: "herald.config.read",
   input: z.object({}),
-  output: HeraldConfigSchema,
+  output: ReadHeraldConfigSchema,
 });
 
 export const writeConfig = defineRpc({
