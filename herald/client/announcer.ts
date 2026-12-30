@@ -15,7 +15,13 @@
 import { settingsRpc } from "@getpaseo/plugin";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 
-import { listAttention, renderSpeech, type AttentionEntry } from "../shared/herald";
+import {
+  listAttention,
+  listSpeechVoices,
+  renderSpeech,
+  type AttentionEntry,
+  type DaemonSpeechEngine,
+} from "../shared/herald";
 import { DEFAULT_SPEECH, speechSettings, type SpeechSettings } from "../shared/settings";
 import { watchAgents } from "./agents";
 import { heraldHosts } from "./hosts";
@@ -116,6 +122,15 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
   let seeded = false;
   let warnedSettings = false;
   let warnedSay = false;
+  /**
+   * Daemon engines (`say`, `kokoro`) found missing on the daemon. While an
+   * engine is here, announcements skip `renderSpeech`, which would only throw
+   * and make the daemon log an error for every announcement (#144). Cleared
+   * when the speech settings change or *Test voice* is pressed, so an engine
+   * installed or configured since is tried again.
+   */
+  const unavailableEngines = new Set<DaemonSpeechEngine>();
+  let lastSettingsKey: string | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const spoken = new Set<string>();
   /** Deliveries queue behind one another, so a button press never talks over the poll. */
@@ -160,6 +175,32 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
   }
 
   /**
+   * Whether the daemon reports `engine` as installed, asked with
+   * `includeVoices: false` so the check never starts the engine itself. A probe
+   * that fails for another reason (an older daemon, a dropped connection)
+   * answers true, so the render is still attempted as before.
+   */
+  function markUnavailable(engine: DaemonSpeechEngine, error?: unknown): void {
+    unavailableEngines.add(engine);
+    if (!warnedSay) {
+      warnedSay = true;
+      console.warn(`[herald] the daemon's ${engine} voice is unavailable, using the browser voice`, error ?? "");
+    }
+  }
+
+  async function daemonEngineAvailable(engine: DaemonSpeechEngine): Promise<boolean> {
+    if (unavailableEngines.has(engine)) return false;
+    try {
+      const result = await client.rpc(listSpeechVoices, { engine, includeVoices: false });
+      if (result.available) return true;
+      markUnavailable(engine);
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
    * The daemon Mac's voice when asked for and reachable, the browser's voice
    * otherwise. A failed render or a refused playback falls through to the
    * browser voice rather than to silence, and is logged once.
@@ -175,8 +216,15 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
       vibrate();
       return;
     }
+    const settingsKey = JSON.stringify(settings);
+    if (lastSettingsKey !== null && settingsKey !== lastSettingsKey) unavailableEngines.clear();
+    lastSettingsKey = settingsKey;
     const rate = Number(settings.rate);
-    if ((settings.engine === "say" || settings.engine === "kokoro") && canPlayAudio()) {
+    if (
+      (settings.engine === "say" || settings.engine === "kokoro") &&
+      canPlayAudio() &&
+      (await daemonEngineAvailable(settings.engine))
+    ) {
       const engine = settings.engine;
       const voice = engine === "kokoro" ? settings.kokoroVoice : settings.sayVoice;
       try {
@@ -188,6 +236,17 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
         // The render may have failed because this client was unloaded, or taken a while
         // enough for a mute: either way the browser voice must not take over.
         if (!allowed()) return;
+        // The engine may have gone away since the probe; remember that only
+        // when the daemon now says it is missing. A one-off render failure
+        // leaves the next announcement free to try the daemon again.
+        if (!unavailableEngines.has(engine)) {
+          try {
+            const probe = await client.rpc(listSpeechVoices, { engine, includeVoices: false });
+            if (!probe.available) markUnavailable(engine, error);
+          } catch {
+            // Unknown; try again next time.
+          }
+        }
         if (!warnedSay) {
           warnedSay = true;
           console.warn(`[herald] the daemon's ${engine} voice is unavailable, using the browser voice`, error);
@@ -296,6 +355,8 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
     async speakText(text, options) {
       primeSpeech();
       const settings = await readSettings();
+      // *Test voice* is an explicit check, so a remembered "not installed" is dropped first.
+      if (options?.force === true) unavailableEngines.clear();
       const force = options?.force === true;
       const blocked = force ? null : blockedMessage(settings);
       if (blocked !== null) return blocked;
