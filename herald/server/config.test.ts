@@ -137,7 +137,13 @@ describe("readHeraldConfig", () => {
         await saveRawConfig(testCase.raw);
         const loaded = await readHeraldConfig();
         expect(loaded.summarizer.provider, testCase.label).toBe("");
-        expect(loaded.summarizer.fallbackProviders, testCase.label).toEqual([]);
+        // An invalid primary pauses summaries but keeps a valid saved fallback list.
+        expect(loaded.summarizer.fallbackProviders, testCase.label).toEqual(
+          testCase.label === "invalid primary paired with malformed fallbacks and __proto__ key" ||
+            testCase.label === "non-object summarizer"
+            ? []
+            : ["codex/gpt-5.1-codex-mini"],
+        );
         expect(loaded.summarizer.timeoutMs, testCase.label).toBe(DEFAULT_CONFIG.summarizer.timeoutMs);
         expect(loaded.announce.finished, testCase.label).toBe(false);
         expect(loaded.announce.permission, testCase.label).toBe(false);
@@ -308,5 +314,47 @@ describe("writeHeraldConfig and writeConfig RPC", () => {
       await expect(writeHeraldConfig(bad as HeraldConfig)).rejects.toThrow();
     }
     expect(existsSync(join(pluginDir(), "config.json"))).toBe(false);
+  });
+});
+
+describe("saving only the changed fields (#145 review)", () => {
+  it("keeps fields a client on 0.10.0 does not know about", async () => {
+    await writeHeraldConfig({
+      summarizer: { fallbackProviders: ["codex/gpt-6-luna"], inheritMetadataProviders: true },
+    });
+    // A 0.10.0 client sends every field it knows, and none of the newer ones.
+    const saved = await writeHeraldConfig({
+      summarizer: { provider: "codex/gpt-6-luna", timeoutMs: 60_000, prompt: "Say hi." },
+      announce: { question: true, plan: true, permission: true, finished: false, error: true },
+      subagents: { announce: false },
+      cleanup: { deleteHelpers: true },
+    } as never);
+    expect(saved.summarizer.fallbackProviders).toEqual(["codex/gpt-6-luna"]);
+    expect(saved.summarizer.inheritMetadataProviders).toBe(true);
+    expect(saved.summarizer.timeoutMs).toBe(60_000);
+    expect(saved.announce.finished).toBe(false);
+    expect((await readHeraldConfig()).summarizer.fallbackProviders).toEqual(["codex/gpt-6-luna"]);
+  });
+
+  it("keeps both of two quick edits made from the same screen", async () => {
+    await writeHeraldConfig(DEFAULT_CONFIG);
+    await writeHeraldConfig({ summarizer: { fallbackProviders: ["codex/gpt-6-luna"] } });
+    await writeHeraldConfig({ announce: { finished: false } });
+    const saved = await readHeraldConfig();
+    expect(saved.summarizer.fallbackProviders).toEqual(["codex/gpt-6-luna"]);
+    expect(saved.announce.finished).toBe(false);
+  });
+
+  it("still rejects a malformed field in a patch", async () => {
+    expect(writeConfig.input.safeParse({ summarizer: { fallbackProviders: ["bare"] } }).success).toBe(false);
+    expect(writeConfig.input.safeParse({ summarizer: { provider: "claude-haiku" } }).success).toBe(false);
+    expect(writeConfig.input.safeParse({}).success).toBe(true);
+    await expect(writeHeraldConfig({ summarizer: { timeoutMs: 5 } } as never)).rejects.toThrow();
+  });
+
+  it("defaults inheritMetadataProviders to off, including for configs saved before it existed", async () => {
+    expect(DEFAULT_CONFIG.summarizer.inheritMetadataProviders).toBe(false);
+    await saveRawConfig({ summarizer: { provider: "codex/gpt-6-luna", fallbackProviders: [] } });
+    expect((await readHeraldConfig()).summarizer.inheritMetadataProviders).toBe(false);
   });
 });

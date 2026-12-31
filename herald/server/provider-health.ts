@@ -33,11 +33,6 @@ export interface ProviderHealthSnapshot {
   degraded: Map<string, string>;
 }
 
-export interface OrderedCandidates {
-  ordered: string[];
-  skipped: Array<{ provider: string; reason: string }>;
-}
-
 export interface ProviderHealthOptions {
   now?: () => number;
   providerCooldownMs?: number;
@@ -99,7 +94,9 @@ function extractUsageResult(
       degraded.set(entry.providerId, problem);
       continue;
     }
-    if (entry.status === "unavailable" || entry.status === "error") {
+    // "error" means the usage itself could not be read (a timeout, say), not
+    // that the provider is broken, so it leaves the provider where it is.
+    if (entry.status === "unavailable") {
       degraded.set(entry.providerId, entry.error?.trim() || entry.status);
       continue;
     }
@@ -110,10 +107,32 @@ function extractUsageResult(
   }
 }
 
+const PROVIDER_ID_RE = /^[^\s/]+$/;
+
+/**
+ * The provider's default model, for a `metadataGeneration.providers` entry
+ * that names no model (the model is optional there). Null when the provider
+ * lists no default, or its models cannot be listed.
+ */
+async function defaultModelOf(paseo: PaseoApi, provider: string): Promise<string | null> {
+  const listModels = paseo.providers?.listModels;
+  if (typeof listModels !== "function") return null;
+  try {
+    const result = await listModels.call(paseo.providers, provider as Parameters<typeof listModels>[0]);
+    const models = result?.models ?? [];
+    const chosen = models.find((model) => model.isDefault === true) ?? models.find((model) => model.isSelectable !== false);
+    return chosen?.id?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Extracts valid `provider/model` tail candidates from Paseo's built-in
- * `metadataGeneration.providers` config. Fails open when `config.get()` is
- * absent or rejects.
+ * `metadataGeneration.providers` config. An entry without a model uses that
+ * provider's default model. Fails open when `config.get()` is absent or rejects.
+ *
+ * Only called when `summarizer.inheritMetadataProviders` is on.
  */
 export async function readPaseoFallbackProviders(paseo: PaseoApi): Promise<string[]> {
   const getConfig = paseo.config?.get;
@@ -130,8 +149,15 @@ export async function readPaseoFallbackProviders(paseo: PaseoApi): Promise<strin
   const seen = new Set<string>();
   for (const entry of entries) {
     if (result.length >= MAX_PASEO_METADATA_FALLBACKS) break;
-    if (!entry || typeof entry.provider !== "string" || typeof entry.model !== "string") continue;
-    const normalized = normalizeProviderModel(`${entry.provider.trim()}/${entry.model.trim()}`);
+    if (!entry || typeof entry.provider !== "string") continue;
+    const providerId = entry.provider.trim();
+    let model: string | null = typeof entry.model === "string" ? entry.model.trim() : null;
+    if (model === null || model === "") {
+      if (!PROVIDER_ID_RE.test(providerId)) continue;
+      model = await defaultModelOf(paseo, providerId);
+      if (model === null) continue;
+    }
+    const normalized = normalizeProviderModel(`${providerId}/${model}`);
     if (normalized === null || seen.has(normalized)) continue;
     seen.add(normalized);
     result.push(normalized);
@@ -266,48 +292,23 @@ export class ProviderHealthTracker {
   }
 
   /**
-   * Orders candidates so healthy ones run first in configured priority order.
-   * Unavailable providers are skipped unless every candidate is unavailable.
-   * Cooled-down or usage-degraded providers move to the back so a broken
-   * primary never blocks the queue.
+   * Why `candidate` is cooling down right now, or null. A provider-level
+   * failure (auth, quota, unavailable) cools the whole provider, so its other
+   * models are cooling too.
    */
-  orderCandidates(
-    chain: readonly string[],
-    snapshot: ProviderHealthSnapshot,
-  ): OrderedCandidates {
-    const at = this.now();
-    const healthy: string[] = [];
-    const degraded: string[] = [];
-    const unavailable: string[] = [];
-    const skipped: Array<{ provider: string; reason: string }> = [];
+  cooldownReason(providerModel: string): string | null {
+    const cooldown = this.activeCooldown(providerModel, this.now());
+    return cooldown === null ? null : `cooldown (${cooldown.kind}): ${cooldown.reason}`;
+  }
 
-    for (const candidate of chain) {
-      const pid = providerIdOf(candidate);
-      const unavailableReason = snapshot.unavailable.get(pid);
-      if (unavailableReason !== undefined) {
-        unavailable.push(candidate);
-        skipped.push({ provider: candidate, reason: `preflight unavailable: ${unavailableReason}` });
-        continue;
-      }
-      const cooldown = this.activeCooldown(candidate, at);
-      if (cooldown !== null) {
-        degraded.push(candidate);
-        skipped.push({ provider: candidate, reason: `cooldown (${cooldown.kind}): ${cooldown.reason}` });
-        continue;
-      }
-      const usageReason = snapshot.degraded.get(pid);
-      if (usageReason !== undefined) {
-        degraded.push(candidate);
-        skipped.push({ provider: candidate, reason: `preflight: ${usageReason}` });
-        continue;
-      }
-      healthy.push(candidate);
-    }
+  /** Why the pre-flight check found `candidate`'s provider unavailable, or null. */
+  unavailableReason(providerModel: string, snapshot: ProviderHealthSnapshot): string | null {
+    const reason = snapshot.unavailable.get(providerIdOf(providerModel));
+    return reason === undefined ? null : `preflight unavailable: ${reason}`;
+  }
 
-    const ordered = [...healthy, ...degraded];
-    if (ordered.length === 0) {
-      return { ordered: [...unavailable], skipped };
-    }
-    return { ordered, skipped };
+  /** Why usage reports `candidate`'s provider degraded (expired, exhausted), or null. */
+  degradedReason(providerModel: string, snapshot: ProviderHealthSnapshot): string | null {
+    return snapshot.degraded.get(providerIdOf(providerModel)) ?? null;
   }
 }

@@ -839,3 +839,44 @@ describe("reading the turn that ended", () => {
     expect(store.get("a1")).toMatchObject({ reason: "finished", detail: "I fixed auth.ts and added a test." });
   });
 });
+
+describe("cancelling stale summaries (#145 review)", () => {
+  function hangingSummary() {
+    let seen: AbortSignal | undefined;
+    const summarize: SummarizeMock = vi.fn((_request: SummaryRequest, deps: SummarizerDeps) => {
+      seen = deps.signal;
+      return new Promise<Summary>((_resolve, reject) => {
+        deps.signal?.addEventListener("abort", () => reject(new Error("cancelled")));
+      });
+    });
+    return { summarize, signal: () => seen };
+  }
+
+  it("aborts the summary in flight when the agent starts a new turn", async () => {
+    const h = hangingSummary();
+    const t = setup({ summarize: h.summarize });
+    await t.emit("agent.turn.after", { agent, turnId: "t1", outcome: { kind: "completed" }, timeline });
+    await settle();
+    expect(h.signal()?.aborted).toBe(false);
+    await t.emit("agent.turn.before", { agent, turnId: "t2" });
+    expect(h.signal()?.aborted).toBe(true);
+  });
+
+  it("aborts the summary in flight when the agent is archived", async () => {
+    const h = hangingSummary();
+    const t = setup({ summarize: h.summarize });
+    await t.emit("agent.turn.after", { agent, turnId: "t1", outcome: { kind: "completed" }, timeline });
+    await settle();
+    await t.emit("agent.archive.after", { agent, archivedAt: "now" });
+    expect(h.signal()?.aborted).toBe(true);
+  });
+
+  it("aborts summaries in flight when the plugin unloads", async () => {
+    const h = hangingSummary();
+    const t = setup({ summarize: h.summarize });
+    await t.emit("agent.turn.after", { agent, turnId: "t1", outcome: { kind: "completed" }, timeline });
+    await settle();
+    t.cleanup();
+    expect(h.signal()?.aborted).toBe(true);
+  });
+});

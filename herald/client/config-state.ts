@@ -4,7 +4,41 @@
  * Kept free of React and async arrows so the logic runs cleanly under both
  * Hermes and unit tests.
  */
-import { MAX_SUMMARIZER_FALLBACKS, normalizeProviderModel, type HeraldConfig } from "../shared/herald";
+import {
+  MAX_SUMMARIZER_FALLBACKS,
+  normalizeProviderModel,
+  type HeraldConfig,
+  type HeraldConfigPatch,
+} from "../shared/herald";
+
+/**
+ * The fields of `next` that differ from `base`, the config the edit was made
+ * from. Only these are sent, and the daemon merges them into what is saved.
+ */
+export function configPatch(base: HeraldConfig, next: HeraldConfig): HeraldConfigPatch {
+  const patch: HeraldConfigPatch = {};
+  const summarizer: NonNullable<HeraldConfigPatch["summarizer"]> = {};
+  if (next.summarizer.provider !== base.summarizer.provider) summarizer.provider = next.summarizer.provider;
+  if (JSON.stringify(next.summarizer.fallbackProviders) !== JSON.stringify(base.summarizer.fallbackProviders)) {
+    summarizer.fallbackProviders = [...next.summarizer.fallbackProviders];
+  }
+  if (next.summarizer.inheritMetadataProviders !== base.summarizer.inheritMetadataProviders) {
+    summarizer.inheritMetadataProviders = next.summarizer.inheritMetadataProviders;
+  }
+  if (next.summarizer.timeoutMs !== base.summarizer.timeoutMs) summarizer.timeoutMs = next.summarizer.timeoutMs;
+  if (next.summarizer.prompt !== base.summarizer.prompt) summarizer.prompt = next.summarizer.prompt;
+  if (Object.keys(summarizer).length > 0) patch.summarizer = summarizer;
+  const announce: NonNullable<HeraldConfigPatch["announce"]> = {};
+  for (const key of Object.keys(next.announce) as Array<keyof HeraldConfig["announce"]>) {
+    if (next.announce[key] !== base.announce[key]) announce[key] = next.announce[key];
+  }
+  if (Object.keys(announce).length > 0) patch.announce = announce;
+  if (next.subagents.announce !== base.subagents.announce) patch.subagents = { announce: next.subagents.announce };
+  if (next.cleanup.deleteHelpers !== base.cleanup.deleteHelpers) {
+    patch.cleanup = { deleteHelpers: next.cleanup.deleteHelpers };
+  }
+  return patch;
+}
 
 export const SUMMARY_MODEL_REPAIR_HINT =
   "Your saved summary model is invalid, so summaries are paused. Choose a valid summary model above before saving other summary settings.";
@@ -87,7 +121,8 @@ export class ConfigSaveTracker {
 
   save(
     next: HeraldConfig,
-    write: (config: HeraldConfig) => Promise<HeraldConfig>,
+    patch: HeraldConfigPatch,
+    write: (patch: HeraldConfigPatch) => Promise<HeraldConfig>,
     apply: (config: HeraldConfig) => void,
   ): Promise<ConfigSaveResult> {
     const token = ++this.sequence;
@@ -95,7 +130,7 @@ export class ConfigSaveTracker {
     const self = this;
     const run = this.queue.then(async function executeSave(): Promise<ConfigSaveResult> {
       try {
-        const saved = await write(next);
+        const saved = await write(patch);
         self.persisted = saved;
         if (token !== self.sequence) return { ok: null, stale: true };
         apply(saved);

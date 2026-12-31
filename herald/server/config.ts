@@ -19,11 +19,13 @@ import {
   DEFAULT_SUMMARIZER_FALLBACKS,
   DEFAULT_SUMMARY_PROMPT,
   FallbackProvidersSchema,
+  HeraldConfigPatchSchema,
   HeraldConfigSchema,
   ProviderModelSchema,
   ReadHeraldConfigSchema,
   SummarizerTimeoutSchema,
   type HeraldConfig,
+  type HeraldConfigPatch,
 } from "../shared/herald";
 import { dataPath } from "./data-dir";
 
@@ -91,6 +93,7 @@ function recoverPartialConfig(json: Record<string, unknown>): {
   const summarizer = {
     provider: DEFAULT_SUMMARIZER.provider,
     fallbackProviders: [...DEFAULT_SUMMARIZER_FALLBACKS],
+    inheritMetadataProviders: DEFAULT_SUMMARIZER.inheritMetadataProviders,
     timeoutMs: DEFAULT_SUMMARIZER.timeoutMs,
     prompt: DEFAULT_SUMMARY_PROMPT,
   };
@@ -114,9 +117,17 @@ function recoverPartialConfig(json: Record<string, unknown>): {
       if (parsedProvider.success) {
         summarizer.provider = parsedProvider.data;
       } else {
+        // Summaries are paused (provider ""), but the saved fallback list is
+        // kept, so choosing a new primary does not save it back empty.
         summarizer.provider = "";
-        summarizer.fallbackProviders = [];
         invalidFields.push("summarizer.provider");
+      }
+    }
+    if ("inheritMetadataProviders" in json.summarizer) {
+      if (typeof json.summarizer.inheritMetadataProviders === "boolean") {
+        summarizer.inheritMetadataProviders = json.summarizer.inheritMetadataProviders;
+      } else {
+        invalidFields.push("summarizer.inheritMetadataProviders");
       }
     }
     if ("fallbackProviders" in json.summarizer) {
@@ -124,10 +135,8 @@ function recoverPartialConfig(json: Record<string, unknown>): {
       if (!parsedFallbacks.success) {
         summarizer.fallbackProviders = [];
         invalidFields.push("summarizer.fallbackProviders");
-      } else if (summarizer.provider !== "") {
-        summarizer.fallbackProviders = [...parsedFallbacks.data];
       } else {
-        summarizer.fallbackProviders = [];
+        summarizer.fallbackProviders = [...parsedFallbacks.data];
       }
     }
   }
@@ -178,8 +187,29 @@ export async function readHeraldConfig(): Promise<HeraldConfig> {
   return parsed.data;
 }
 
-export async function writeHeraldConfig(config: HeraldConfig): Promise<HeraldConfig> {
-  const parsed = HeraldConfigSchema.parse(config);
+/**
+ * Merges `patch` into the saved config and writes the result. Fields the
+ * patch leaves out keep their saved values.
+ */
+let writes: Promise<unknown> = Promise.resolve();
+
+export function writeHeraldConfig(patch: HeraldConfigPatch): Promise<HeraldConfig> {
+  // One write at a time, so two patches that arrive together are both merged.
+  const run = writes.then(() => mergeAndWrite(patch));
+  writes = run.catch(() => undefined);
+  return run;
+}
+
+async function mergeAndWrite(patch: HeraldConfigPatch): Promise<HeraldConfig> {
+  const parsedPatch = HeraldConfigPatchSchema.parse(patch);
+  const current = await readHeraldConfig();
+  const merged = {
+    summarizer: { ...current.summarizer, ...(parsedPatch.summarizer ?? {}) },
+    announce: { ...current.announce, ...(parsedPatch.announce ?? {}) },
+    subagents: { ...current.subagents, ...(parsedPatch.subagents ?? {}) },
+    cleanup: { ...current.cleanup, ...(parsedPatch.cleanup ?? {}) },
+  };
+  const parsed = ReadHeraldConfigSchema.parse(merged);
   const path = configPath();
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");

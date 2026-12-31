@@ -25,6 +25,7 @@ import { HELPER_LABELS, deleteAgent } from "./cleanup";
 import {
   mergeCandidateChains,
   readPaseoFallbackProviders,
+  type ProviderHealthSnapshot,
   type ProviderHealthTracker,
   type SummarizerFailureKind,
 } from "./provider-health";
@@ -54,10 +55,21 @@ export interface SummarizerDeps {
   fallbackProviders?: readonly string[];
   /** Shared health tracker for cooldowns and Paseo pre-flight checks. */
   health?: ProviderHealthTracker;
-  /** Append Paseo's `metadataGeneration.providers` entries after explicit fallbacks. Defaults to true. */
-  includePaseoMetadataProviders?: boolean;
+  /**
+   * Append Paseo's `metadataGeneration.providers` entries after the explicit
+   * fallbacks. Off unless `summarizer.inheritMetadataProviders` is on, so an
+   * update never sends work to a provider the user did not choose.
+   */
+  inheritMetadataProviders?: boolean;
+  /**
+   * Aborted when the summary is no longer wanted: the agent was archived or
+   * started a new turn, or the plugin unloaded. The chain stops, and the helper
+   * being waited on is put away.
+   */
+  signal?: AbortSignal;
   /** Optional observer invoked whenever a candidate fails (for alerting/metrics). */
   onProviderFailure?: (info: { provider: string; kind: SummarizerFailureKind; detail: string }) => void;
+  /** One deadline for the whole failover chain, not for each provider. */
   timeoutMs: number;
   /** The user's prompt template. Blank or absent means the default one. */
   prompt?: string;
@@ -634,10 +646,62 @@ function extractStructuredMessages(record: Record<string, unknown>): string[] {
 }
 
 const CALLER_NOT_FOUND_RE = /\bcaller\s+agent\b.*\bnot\s+found\b|\bunknown\s+agent\b/i;
+/** Paseo's own errors about the workspace: no provider can place a helper there. */
+const WORKSPACE_UNAVAILABLE_RE = /\bworkspace\b.*\b(?:has no available directory|is not active)\b/i;
+const SESSION_LIMIT_RE = /\bsession\s+limit\b/i;
+const OAUTH_EXPIRED_RE = /\boauth\b.*\bexpired\b|\bexpired\b.*\boauth\b/i;
 const TIMEOUT_FAILURE_RE = /\btimed?\s*out\b|\bstatus timeout\b|\bdeadline exceeded\b/i;
 const EMPTY_FAILURE_RE = /\breturned nothing\b/i;
 const UNAVAILABLE_FAILURE_RE =
-  /\bprovider\s+(?:is\s+)?unavailable\b|\bnot available\b|\bnot enabled\b|\bspawn\b.*\bENOENT\b|\bECONNREFUSED\b/i;
+  /\bprovider\s+(?:is\s+)?unavailable\b|\bprovider\s+(?:"[^"]*"|'[^']*'|\S+)\s+is\s+disabled\b|\bnot available\b|\bnot enabled\b|\bspawn\b.*\bENOENT\b|\bECONNREFUSED\b/i;
+
+/** Below this much remaining time, starting another helper is not worth it. */
+const MIN_ATTEMPT_MS = 1;
+
+/**
+ * Rejects when `ms` passes, even if `waitForFinish` does not honour its own
+ * timeout, so one attempt cannot run past the chain's deadline.
+ */
+function withAttemptTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`The summary agent timed out after ${Math.max(0, Math.round(ms))} ms.`)), Math.max(0, ms));
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+class SummarizerCancelledError extends TerminalSummarizerError {
+  constructor() {
+    super("The summary was cancelled because it is no longer needed.");
+    this.name = "SummarizerCancelledError";
+  }
+}
+
+/** Resolves with `promise`, or rejects as soon as `signal` aborts. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return promise;
+  if (signal.aborted) return Promise.reject(new SummarizerCancelledError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new SummarizerCancelledError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
+/** Runs `work` but gives up with `fallback` after `ms`, or when `signal` aborts. */
+async function withinDeadline<T>(work: Promise<T>, ms: number, fallback: T, signal?: AbortSignal): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), Math.max(0, ms));
+  });
+  try {
+    return await Promise.race([untilAborted(work, signal).catch(() => fallback), timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 function inspectErrorNodes(error: unknown): {
   nodes: unknown[];
@@ -696,6 +760,7 @@ export function classifySummarizerFailure(error: unknown): SummarizerFailureKind
   if (nodes.some((node) => node instanceof TerminalSummarizerError)) return "terminal";
   const message = nodes.map(extractMessage).join(" ");
   if (CALLER_NOT_FOUND_RE.test(message)) return "terminal";
+  if (WORKSPACE_UNAVAILABLE_RE.test(message)) return "terminal";
 
   const parsed = inspectErrorNodes(error);
   if (parsed !== null) {
@@ -715,7 +780,8 @@ export function classifySummarizerFailure(error: unknown): SummarizerFailureKind
     }
   }
 
-  if (AUTH_OR_PERMISSION_RE.test(message)) return "auth";
+  if (AUTH_OR_PERMISSION_RE.test(message) || OAUTH_EXPIRED_RE.test(message)) return "auth";
+  if (QUOTA_FAILURE_RE.test(message) || SESSION_LIMIT_RE.test(message)) return "quota";
   if (TIMEOUT_FAILURE_RE.test(message)) return "timeout";
   if (EMPTY_FAILURE_RE.test(message)) return "empty";
   if (UNAVAILABLE_FAILURE_RE.test(message)) return "unavailable";
@@ -771,6 +837,7 @@ async function summarizeWithProvider(
   request: SummaryRequest,
   deps: SummarizerDeps,
   provider: string,
+  attemptTimeoutMs: number,
 ): Promise<Summary> {
   if (request.agent.workspaceId === null) {
     throw new TerminalSummarizerError("The agent has no workspace, so there is nowhere to place a summary helper.");
@@ -787,7 +854,13 @@ async function summarizeWithProvider(
   });
   try {
     deps.onHelperCreated?.(helper.id);
-    const result = await helper.waitForFinish(deps.timeoutMs);
+    let result: Awaited<ReturnType<typeof helper.waitForFinish>>;
+    try {
+      result = await untilAborted(withAttemptTimeout(helper.waitForFinish(attemptTimeoutMs), attemptTimeoutMs), deps.signal);
+    } catch (error) {
+      if (error instanceof SummarizerCancelledError) void retire(helper, deps, true);
+      throw error;
+    }
     if (result.status === "permission") {
       // The prompt forbids tools; a helper that asks anyway is answered so it
       // does not sit in the subagent track waiting forever, then given up on.
@@ -824,35 +897,84 @@ async function summarizeWithProvider(
   }
 }
 
+const EMPTY_SNAPSHOT: ProviderHealthSnapshot = { unavailable: new Map(), degraded: new Map() };
+
 export async function summarize(request: SummaryRequest, deps: SummarizerDeps): Promise<Summary> {
+  // One deadline for the whole chain: every attempt, and the checks before
+  // them, share what is left of `timeoutMs`.
+  const deadline = Date.now() + deps.timeoutMs;
+  const remaining = () => deadline - Date.now();
+  const signal = deps.signal;
+  const cancelled = () => signal?.aborted === true;
+
+  if (cancelled()) throw new SummarizerCancelledError();
   const baseChain = summarizerProviderChain(deps.provider, deps.fallbackProviders ?? DEFAULT_SUMMARIZER_FALLBACKS);
   const paseoTail =
-    deps.includePaseoMetadataProviders === false ? [] : await readPaseoFallbackProviders(deps.paseo);
+    deps.inheritMetadataProviders === true
+      ? await withinDeadline(readPaseoFallbackProviders(deps.paseo), remaining(), [] as string[], signal)
+      : [];
   const fullChain = mergeCandidateChains(baseChain, paseoTail);
 
-  let orderedChain = fullChain;
-  if (deps.health !== undefined) {
-    const snapshot = await deps.health.inspectProviderHealth(deps.paseo);
-    const ordered = deps.health.orderCandidates(fullChain, snapshot);
-    orderedChain = ordered.ordered;
-    for (const skip of ordered.skipped) {
-      if (deps.health.shouldLogPreflight(skip.provider, skip.reason)) {
-        console.warn(
-          `[herald] skipping ${sanitizeDiagnostic(skip.provider, 80)} (${sanitizeDiagnostic(skip.reason, 120)})`,
-        );
-      }
-    }
+  const health = deps.health;
+  let snapshot = EMPTY_SNAPSHOT;
+  if (health !== undefined) {
+    snapshot = await withinDeadline(health.inspectProviderHealth(deps.paseo), remaining(), EMPTY_SNAPSHOT, signal);
   }
 
+  const tried = new Set<string>();
   let lastError: unknown;
-  for (let index = 0; index < orderedChain.length; index++) {
-    const provider = orderedChain[index];
-    if (provider === undefined) break;
+  let attempts = 0;
+  for (;;) {
+    if (cancelled()) throw new SummarizerCancelledError();
+    const untried = fullChain.filter((candidate) => !tried.has(candidate));
+    if (untried.length === 0) break;
+
+    // Checked again before every attempt, so a provider that failed earlier in
+    // this chain (and its other models) is really skipped, not moved back.
+    const usable: string[] = [];
+    const unavailable: string[] = [];
+    for (const candidate of untried) {
+      const cooldown = health?.cooldownReason(candidate) ?? null;
+      if (cooldown !== null) {
+        if (health?.shouldLogPreflight(candidate, cooldown)) {
+          console.warn(
+            `[herald] skipping ${sanitizeDiagnostic(candidate, 80)} (${sanitizeDiagnostic(cooldown, 120)})`,
+          );
+        }
+        continue;
+      }
+      const down = health?.unavailableReason(candidate, snapshot) ?? null;
+      if (down !== null) {
+        unavailable.push(candidate);
+        if (health?.shouldLogPreflight(candidate, down)) {
+          console.warn(`[herald] skipping ${sanitizeDiagnostic(candidate, 80)} (${sanitizeDiagnostic(down, 120)})`);
+        }
+        continue;
+      }
+      usable.push(candidate);
+    }
+    // Providers the daemon reports unavailable are a last resort, as before,
+    // but only when nothing else is left to try.
+    const pool = usable.length > 0 ? usable : unavailable;
+    if (pool.length === 0) break;
+    const provider = pool.find((candidate) => (health?.degradedReason(candidate, snapshot) ?? null) === null) ?? pool[0]!;
+
+    const left = remaining();
+    if (left < MIN_ATTEMPT_MS) {
+      const detail = `The summary deadline of ${deps.timeoutMs} ms ran out before ${sanitizeDiagnostic(provider, 80)} could be tried.`;
+      console.warn(`[herald] ${detail}`);
+      if (lastError === undefined) lastError = new Error(detail);
+      break;
+    }
+
+    tried.add(provider);
+    attempts += 1;
     try {
-      const summary = await summarizeWithProvider(request, deps, provider);
+      const summary = await summarizeWithProvider(request, deps, provider, left);
       deps.health?.recordSuccess(provider);
       return summary;
     } catch (error) {
+      if (error instanceof SummarizerCancelledError || cancelled()) throw error;
       lastError = error;
       const kind = classifySummarizerFailure(error);
       const detail = sanitizeDiagnostic(error instanceof Error ? error.message : String(error), 120);
@@ -861,21 +983,19 @@ export async function summarize(request: SummaryRequest, deps: SummarizerDeps): 
       }
       deps.health?.recordFailure(provider, kind, detail);
       deps.onProviderFailure?.({ provider, kind, detail });
-      const nextProvider = orderedChain[index + 1];
       const authTag = kind === "auth" ? "AUTH_FAILURE " : "";
-      if (nextProvider === undefined) {
-        if (kind === "auth") {
-          console.error(
-            `[herald] ${authTag}summary on ${sanitizeDiagnostic(provider, 80)} failed (${kind}: ${detail}); no Paseo fallback candidates left`,
-          );
-        }
-        break;
-      }
       console.warn(
-        `[herald] ${authTag}summary on ${sanitizeDiagnostic(provider, 80)} failed (${kind}: ${detail}); trying ${sanitizeDiagnostic(nextProvider, 80)}`,
+        `[herald] ${authTag}summary on ${sanitizeDiagnostic(provider, 80)} failed (${kind}: ${detail}); looking for another provider`,
       );
     }
   }
 
+  if (lastError === undefined) {
+    lastError = new Error(
+      attempts === 0
+        ? "Every summary provider is cooling down or unavailable, so none was tried."
+        : "No summary provider was left to try.",
+    );
+  }
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }

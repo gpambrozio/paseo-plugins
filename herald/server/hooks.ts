@@ -169,7 +169,14 @@ export function registerHooks(server: PluginLifecycleRegistration, deps: HookDep
   /** The agent unmistakably moved on: a new turn, or gone for good. */
   function movedOn(agentId: string): void {
     generations.set(agentId, generationOf(agentId) + 1);
+    // A summary still being written for this agent is no longer wanted: stop
+    // its failover chain instead of letting the remaining providers run.
+    for (const controller of summariesInFlight.get(agentId) ?? []) controller.abort();
+    summariesInFlight.delete(agentId);
   }
+
+  /** Abort controllers of the summaries being written, by the agent they describe. */
+  const summariesInFlight = new Map<string, Set<AbortController>>();
 
   function markResolved(key: string): void {
     resolvedRequests.add(key);
@@ -291,6 +298,10 @@ export function registerHooks(server: PluginLifecycleRegistration, deps: HookDep
         return;
       }
       const generation = generationOf(agent.id);
+      const controller = new AbortController();
+      const inFlight = summariesInFlight.get(agent.id) ?? new Set<AbortController>();
+      inFlight.add(controller);
+      summariesInFlight.set(agent.id, inFlight);
       let summary: Summary | null = null;
       let failure: string | null = null;
       try {
@@ -313,16 +324,21 @@ export function registerHooks(server: PluginLifecycleRegistration, deps: HookDep
             paseo,
             provider: config.summarizer.provider,
             fallbackProviders: config.summarizer.fallbackProviders,
+            inheritMetadataProviders: config.summarizer.inheritMetadataProviders,
             ...(deps.health === undefined ? {} : { health: deps.health }),
             timeoutMs: config.summarizer.timeoutMs,
             prompt: config.summarizer.prompt,
             deleteHelper: config.cleanup.deleteHelpers,
             onHelperCreated: rememberHelper,
+            signal: controller.signal,
           },
         );
       } catch (error) {
         failure = error instanceof Error ? error.message : String(error);
         console.error(`[herald] summary for agent ${agent.id} failed: ${failure}`);
+      } finally {
+        inFlight.delete(controller);
+        if (inFlight.size === 0 && summariesInFlight.get(agent.id) === inFlight) summariesInFlight.delete(agent.id);
       }
 
       // Checked after the summary rather than before it: writing one takes
@@ -461,5 +477,9 @@ export function registerHooks(server: PluginLifecycleRegistration, deps: HookDep
   return () => {
     for (const unsubscribe of unsubscribers) unsubscribe();
     queue.length = 0;
+    for (const controllers of summariesInFlight.values()) {
+      for (const controller of controllers) controller.abort();
+    }
+    summariesInFlight.clear();
   };
 }

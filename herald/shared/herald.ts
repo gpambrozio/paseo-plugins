@@ -234,6 +234,8 @@ export const DEFAULT_SUMMARIZER = {
   provider: "claude/claude-haiku-4-5",
   /** Ordered alternate `provider/model` values after provider-level failures on the primary. */
   fallbackProviders: [...DEFAULT_SUMMARIZER_FALLBACKS],
+  /** Also try the providers Paseo lists under `metadataGeneration.providers`. Off unless turned on. */
+  inheritMetadataProviders: false,
   /** How long one summary may take before it is given up on and the fallback is used. */
   timeoutMs: 90_000,
   /** The template the helper's prompt is rendered from. */
@@ -287,6 +289,7 @@ export const SummarizerTimeoutSchema = z.number().int().min(10_000).max(600_000)
 
 const summarizerCommonShape = {
   fallbackProviders: FallbackProvidersSchema.default(() => [...DEFAULT_SUMMARIZER_FALLBACKS]),
+  inheritMetadataProviders: z.boolean().default(false),
   timeoutMs: SummarizerTimeoutSchema.default(DEFAULT_SUMMARIZER.timeoutMs),
   /** Blank is not an error: `buildPrompt` reads it as "use the default". */
   prompt: z.string().default(DEFAULT_SUMMARY_PROMPT),
@@ -353,8 +356,39 @@ export const readConfig = defineRpc({
   output: ReadHeraldConfigSchema,
 });
 
+/**
+ * What a settings client sends to save: only the fields it changed. The daemon
+ * merges them into the saved config, so a client on an older version (which
+ * sends every field it knows, but not fields added since) leaves the newer
+ * fields alone, and two quick edits made from the same screen do not undo
+ * each other. A full config is a valid patch.
+ */
+export const HeraldConfigPatchSchema = z.object({
+  summarizer: z
+    .object({
+      provider: ProviderModelSchema.optional(),
+      fallbackProviders: FallbackProvidersSchema.optional(),
+      inheritMetadataProviders: z.boolean().optional(),
+      timeoutMs: SummarizerTimeoutSchema.optional(),
+      prompt: z.string().optional(),
+    })
+    .optional(),
+  announce: z
+    .object({
+      question: z.boolean().optional(),
+      plan: z.boolean().optional(),
+      permission: z.boolean().optional(),
+      finished: z.boolean().optional(),
+      error: z.boolean().optional(),
+    })
+    .optional(),
+  subagents: z.object({ announce: z.boolean().optional() }).optional(),
+  cleanup: z.object({ deleteHelpers: z.boolean().optional() }).optional(),
+});
+export type HeraldConfigPatch = z.infer<typeof HeraldConfigPatchSchema>;
+
 export const writeConfig = defineRpc({
   name: "herald.config.write",
-  input: HeraldConfigSchema,
-  output: HeraldConfigSchema,
+  input: HeraldConfigPatchSchema,
+  output: ReadHeraldConfigSchema,
 });

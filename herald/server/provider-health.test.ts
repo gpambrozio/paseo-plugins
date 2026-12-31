@@ -9,7 +9,7 @@ import {
 } from "./provider-health";
 
 describe("readPaseoFallbackProviders", () => {
-  it("extracts valid provider/model entries from metadataGeneration.providers and ignores incomplete entries", async () => {
+  it("extracts valid provider/model entries from metadataGeneration.providers and ignores entries it cannot resolve", async () => {
     const paseo = {
       config: {
         get: vi.fn(async () => ({
@@ -64,7 +64,7 @@ describe("mergeCandidateChains", () => {
 });
 
 describe("ProviderHealthTracker", () => {
-  it("skips unavailable providers, demotes expired/exhausted usage providers, and keeps healthy order", async () => {
+  it("reports unavailable, cooling and usage-degraded providers separately", async () => {
     const tracker = new ProviderHealthTracker({ now: () => 1_000 });
     const paseo = {
       providers: {
@@ -110,82 +110,93 @@ describe("ProviderHealthTracker", () => {
     } as unknown as PaseoApi;
 
     const snapshot = await tracker.inspectProviderHealth(paseo);
-    const result = tracker.orderCandidates(
-      [
-        "claude/claude-haiku-4-5",
-        "claude-mit/claude-haiku-4-5",
-        "antigravity/gemini-4-carbon",
-        "codex/gpt-6-luna",
-      ],
-      snapshot,
-    );
-
-    expect(result.ordered).toEqual([
-      "codex/gpt-6-luna",
-      "claude/claude-haiku-4-5",
-      "antigravity/gemini-4-carbon",
-    ]);
-    expect(result.skipped.map((entry) => entry.provider)).toEqual([
-      "claude/claude-haiku-4-5",
-      "claude-mit/claude-haiku-4-5",
-      "antigravity/gemini-4-carbon",
-    ]);
+    expect(tracker.unavailableReason("claude-mit/claude-haiku-4-5", snapshot)).toBe("preflight unavailable: not signed in");
+    expect(tracker.unavailableReason("codex/gpt-6-luna", snapshot)).toBeNull();
+    expect(tracker.degradedReason("claude/claude-haiku-4-5", snapshot)).toBe("OAuth expired");
+    expect(tracker.degradedReason("antigravity/gemini-4-carbon", snapshot)).toBe("quota exhausted (Weekly)");
+    expect(tracker.degradedReason("codex/gpt-6-luna", snapshot)).toBeNull();
   });
 
-  it("keeps unavailable candidates as a last resort when every candidate is unavailable", () => {
+  it("does not treat usage that could not be read as a degraded provider", async () => {
     const tracker = new ProviderHealthTracker({ now: () => 1_000 });
-    const result = tracker.orderCandidates(["claude/claude-haiku-4-5", "codex/gpt-6-luna"], {
-      unavailable: new Map([
-        ["claude", "down"],
-        ["codex", "down"],
-      ]),
-      degraded: new Map(),
-    });
-    expect(result.ordered).toEqual(["claude/claude-haiku-4-5", "codex/gpt-6-luna"]);
+    const paseo = {
+      providers: {
+        listUsage: vi.fn(async () => ({
+          requestId: "r2",
+          fetchedAt: "now",
+          providers: [
+            { providerId: "claude", displayName: "Claude", status: "error", planLabel: null, windows: [], error: "timed out" },
+          ],
+        })),
+      },
+    } as unknown as PaseoApi;
+    const snapshot = await tracker.inspectProviderHealth(paseo);
+    expect(tracker.degradedReason("claude/claude-haiku-4-5", snapshot)).toBeNull();
+  });
+
+  it("uses the provider's default model for a metadata entry that names no model", async () => {
+    const listModels = vi.fn(async (provider: string) => ({
+      provider,
+      fetchedAt: "now",
+      requestId: "r",
+      models:
+        provider === "claude"
+          ? [
+              { provider, id: "claude-sonnet-4-6", label: "Sonnet" },
+              { provider, id: "claude-haiku-4-5", label: "Haiku", isDefault: true },
+            ]
+          : [],
+    }));
+    const paseo = {
+      providers: { listModels },
+      config: {
+        get: vi.fn(async () => ({
+          requestId: "r1",
+          config: {
+            metadataGeneration: {
+              providers: [{ provider: "claude" }, { provider: "codex" }, { provider: "antigravity", model: "gemini-4-carbon" }],
+            },
+          },
+        })),
+      },
+    } as unknown as PaseoApi;
+    expect(await readPaseoFallbackProviders(paseo)).toEqual([
+      "claude/claude-haiku-4-5",
+      "antigravity/gemini-4-carbon",
+    ]);
   });
 
   it("cools down provider-level auth/quota failures for 5m and model-level timeout failures for 2m, cleared by success or reset", () => {
     let time = 10_000;
     const tracker = new ProviderHealthTracker({ now: () => time });
-    const emptySnapshot = { unavailable: new Map<string, string>(), degraded: new Map<string, string>() };
 
     tracker.recordFailure("claude/claude-haiku-4-5", "auth", "OAuth expired");
-    // Whole provider `claude` is cooled down, so another Claude model is also demoted.
-    expect(
-      tracker.orderCandidates(["claude/claude-sonnet-4-6", "codex/gpt-6-luna"], emptySnapshot).ordered,
-    ).toEqual(["codex/gpt-6-luna", "claude/claude-sonnet-4-6"]);
+    // Whole provider `claude` is cooled down, so another Claude model is cooling too.
+    expect(tracker.cooldownReason("claude/claude-sonnet-4-6")).toBe("cooldown (auth): OAuth expired");
 
     // Model-level timeout only cools down that specific model, not sibling models on `codex`.
     tracker.recordFailure("codex/gpt-6-luna", "timeout", "timed out");
-    expect(
-      tracker.orderCandidates(["codex/gpt-6-luna", "codex/gpt-6.2-sol"], emptySnapshot).ordered,
-    ).toEqual(["codex/gpt-6.2-sol", "codex/gpt-6-luna"]);
+    expect(tracker.cooldownReason("codex/gpt-6-luna")).toBe("cooldown (timeout): timed out");
+    expect(tracker.cooldownReason("codex/gpt-6.2-sol")).toBeNull();
 
     // After 2m model cooldown expires while 5m provider cooldown remains active.
     time += MODEL_COOLDOWN_MS + 1;
-    expect(
-      tracker.orderCandidates(["codex/gpt-6-luna", "claude/claude-sonnet-4-6"], emptySnapshot).ordered,
-    ).toEqual(["codex/gpt-6-luna", "claude/claude-sonnet-4-6"]);
+    expect(tracker.cooldownReason("codex/gpt-6-luna")).toBeNull();
+    expect(tracker.cooldownReason("claude/claude-sonnet-4-6")).not.toBeNull();
 
     // Success clears provider cooldown early.
     tracker.recordSuccess("claude/claude-haiku-4-5");
-    expect(
-      tracker.orderCandidates(["claude/claude-sonnet-4-6", "codex/gpt-6-luna"], emptySnapshot).ordered,
-    ).toEqual(["claude/claude-sonnet-4-6", "codex/gpt-6-luna"]);
+    expect(tracker.cooldownReason("claude/claude-sonnet-4-6")).toBeNull();
 
     // Provider cooldown expires naturally after PROVIDER_COOLDOWN_MS.
     tracker.recordFailure("claude/claude-haiku-4-5", "quota", "429");
     time += PROVIDER_COOLDOWN_MS + 1;
-    expect(
-      tracker.orderCandidates(["claude/claude-haiku-4-5", "codex/gpt-6-luna"], emptySnapshot).ordered,
-    ).toEqual(["claude/claude-haiku-4-5", "codex/gpt-6-luna"]);
+    expect(tracker.cooldownReason("claude/claude-haiku-4-5")).toBeNull();
 
     // reset() clears immediately.
     tracker.recordFailure("claude/claude-haiku-4-5", "unavailable", "offline");
     tracker.reset();
-    expect(
-      tracker.orderCandidates(["claude/claude-haiku-4-5", "codex/gpt-6-luna"], emptySnapshot).ordered,
-    ).toEqual(["claude/claude-haiku-4-5", "codex/gpt-6-luna"]);
+    expect(tracker.cooldownReason("claude/claude-haiku-4-5")).toBeNull();
   });
 
   it("caches pre-flight probes within preflightCacheMs and fails open on RPC error", async () => {

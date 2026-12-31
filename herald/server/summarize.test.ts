@@ -643,6 +643,7 @@ describe("summarize", () => {
         paseo,
         provider: "claude/claude-haiku-4-5",
         fallbackProviders: [],
+        inheritMetadataProviders: true,
         timeoutMs: 1000,
       });
       expect(summary).toEqual({
@@ -1075,5 +1076,231 @@ describe("summarize", () => {
     expect(create).toHaveBeenCalledTimes(1);
     expect(recordFailure).not.toHaveBeenCalled();
     expect(onProviderFailure).not.toHaveBeenCalled();
+  });
+});
+
+type Finish = { status: string; final: null; error: string | null; lastMessage: string | null };
+const ok = (text: string): Finish => ({ status: "idle", final: null, error: null, lastMessage: JSON.stringify({ speech: text }) });
+const fail = (error: string): Finish => ({ status: "error", final: null, error, lastMessage: null });
+const hang = Symbol("hang");
+
+/** A daemon whose helpers answer per provider: a finish, a thrown create error, or never (hang). */
+function scriptedPaseo(
+  script: Record<string, Finish | Error | typeof hang>,
+  extra: Record<string, unknown> = {},
+) {
+  const calls: string[] = [];
+  const timeouts: Array<number | undefined> = [];
+  const archives: Array<ReturnType<typeof vi.fn>> = [];
+  let n = 0;
+  const create = vi.fn(async (options: { config: { provider: string } }) => {
+    const provider = options.config.provider;
+    calls.push(provider);
+    const step = script[provider];
+    if (step instanceof Error) throw step;
+    n += 1;
+    const archive = vi.fn(async () => ({ archivedAt: "now" }));
+    archives.push(archive);
+    return {
+      id: `h${n}`,
+      waitForFinish: vi.fn(async (timeoutMs?: number) => {
+        timeouts.push(timeoutMs);
+        if (step === hang || step === undefined) return new Promise(() => undefined);
+        return step;
+      }),
+      archive,
+      respondToPermission: vi.fn(async () => {}),
+    };
+  });
+  const paseo = { workspaces: { ref: () => ({ agents: { create } }) }, ...extra } as unknown as PaseoApi;
+  return { paseo, calls, timeouts, archives, create };
+}
+
+function metadataConfig(providers: Array<{ provider: string; model?: string }>) {
+  return {
+    config: {
+      get: vi.fn(async () => ({ requestId: "r1", config: { metadataGeneration: { providers } } })),
+    },
+  };
+}
+
+describe("failover review changes (#145)", () => {
+  it("does not inherit Paseo's metadata providers unless the setting is on", async () => {
+    const { paseo, calls } = scriptedPaseo(
+      { "claude/claude-haiku-4-5": fail("OAuth session expired"), "antigravity/gemini-4-carbon": ok("Inherited.") },
+      metadataConfig([{ provider: "antigravity", model: "gemini-4-carbon" }]),
+    );
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        summarize(request, { paseo, provider: "claude/claude-haiku-4-5", fallbackProviders: [], timeoutMs: 5_000 }),
+      ).rejects.toThrow("OAuth session expired");
+      expect(calls).toEqual(["claude/claude-haiku-4-5"]);
+      expect(DEFAULT_CONFIG.summarizer.inheritMetadataProviders).toBe(false);
+
+      const on = await summarize(request, {
+        paseo,
+        provider: "claude/claude-haiku-4-5",
+        fallbackProviders: [],
+        inheritMetadataProviders: true,
+        timeoutMs: 5_000,
+      });
+      expect(on.model).toBe("antigravity/gemini-4-carbon");
+    } finally {
+      warned.mockRestore();
+      errors.mockRestore();
+    }
+  });
+
+  it("does not call an inherited provider first just because the primary's usage could not be read", async () => {
+    const { paseo, calls } = scriptedPaseo(
+      { "claude/claude-haiku-4-5": ok("Primary.") },
+      {
+        ...metadataConfig([{ provider: "antigravity", model: "gemini-4-carbon" }]),
+        providers: {
+          listUsage: vi.fn(async () => ({
+            requestId: "r",
+            fetchedAt: "now",
+            providers: [
+              { providerId: "claude", displayName: "Claude", status: "error", planLabel: null, windows: [], error: "timed out" },
+            ],
+          })),
+        },
+      },
+    );
+    const health = new ProviderHealthTracker();
+    const summary = await summarize(request, {
+      paseo,
+      provider: "claude/claude-haiku-4-5",
+      inheritMetadataProviders: true,
+      health,
+      timeoutMs: 5_000,
+    });
+    expect(summary.model).toBe("claude/claude-haiku-4-5");
+    expect(calls).toEqual(["claude/claude-haiku-4-5"]);
+  });
+
+  it("holds a chain of hanging providers to one deadline for the whole event", async () => {
+    vi.useFakeTimers();
+    try {
+      const script: Record<string, typeof hang> = { "p0/m": hang };
+      const fallbacks: string[] = [];
+      for (let i = 1; i <= 8; i++) {
+        script[`p${i}/m`] = hang;
+        fallbacks.push(`p${i}/m`);
+      }
+      const metadata = Array.from({ length: 8 }, (_, i) => ({ provider: `q${i}`, model: "m" }));
+      for (let i = 0; i < 8; i++) script[`q${i}/m`] = hang;
+      const { paseo, calls, timeouts } = scriptedPaseo(script, metadataConfig(metadata));
+      const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+      let settled = false;
+      const run = summarize(request, {
+        paseo,
+        provider: "p0/m",
+        fallbackProviders: fallbacks,
+        inheritMetadataProviders: true,
+        timeoutMs: 90_000,
+      }).catch((error: unknown) => error);
+      void run.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(89_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(settled).toBe(true);
+      // Each attempt only got what was left of the one deadline.
+      for (let i = 1; i < timeouts.length; i++) expect(timeouts[i]!).toBeLessThanOrEqual(timeouts[i - 1]!);
+      expect(calls.length).toBeGreaterThan(0);
+      warned.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("really skips cooling providers, including other models of a provider that just failed with 401", async () => {
+    const health = new ProviderHealthTracker();
+    const { paseo, calls } = scriptedPaseo({
+      "claude/claude-haiku-4-5": fail("401 Unauthorized"),
+      "claude/claude-sonnet-4-6": ok("Sibling."),
+      "codex/gpt-6-luna": ok("Codex."),
+    });
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const summary = await summarize(request, {
+        paseo,
+        provider: "claude/claude-haiku-4-5",
+        fallbackProviders: ["claude/claude-sonnet-4-6", "codex/gpt-6-luna"],
+        health,
+        timeoutMs: 5_000,
+      });
+      expect(summary.model).toBe("codex/gpt-6-luna");
+      expect(calls).toEqual(["claude/claude-haiku-4-5", "codex/gpt-6-luna"]);
+
+      // Next event: everything left is cooling down, so nothing is called again.
+      health.recordFailure("codex/gpt-6-luna", "quota", "429");
+      calls.length = 0;
+      await expect(
+        summarize(request, {
+          paseo,
+          provider: "claude/claude-haiku-4-5",
+          fallbackProviders: ["claude/claude-sonnet-4-6", "codex/gpt-6-luna"],
+          health,
+          timeoutMs: 5_000,
+        }),
+      ).rejects.toThrow("cooling down");
+      expect(calls).toEqual([]);
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  it("stops the chain on a workspace with no available directory without cooling providers down", async () => {
+    const health = new ProviderHealthTracker();
+    const recordFailure = vi.spyOn(health, "recordFailure");
+    const { paseo, calls } = scriptedPaseo({
+      "claude/claude-haiku-4-5": new Error("Workspace w1 has no available directory"),
+      "codex/gpt-6-luna": ok("Never."),
+    });
+    await expect(
+      summarize(request, {
+        paseo,
+        provider: "claude/claude-haiku-4-5",
+        fallbackProviders: ["codex/gpt-6-luna"],
+        health,
+        timeoutMs: 5_000,
+      }),
+    ).rejects.toThrow("no available directory");
+    expect(calls).toEqual(["claude/claude-haiku-4-5"]);
+    expect(recordFailure).not.toHaveBeenCalled();
+  });
+
+  it("stops the remaining attempts when the summary is cancelled", async () => {
+    const controller = new AbortController();
+    const { paseo, calls, archives } = scriptedPaseo({
+      "claude/claude-haiku-4-5": hang,
+      "codex/gpt-6-luna": ok("Never."),
+    });
+    const run = summarize(request, {
+      paseo,
+      provider: "claude/claude-haiku-4-5",
+      fallbackProviders: ["codex/gpt-6-luna"],
+      signal: controller.signal,
+      timeoutMs: 5_000,
+    });
+    await vi.waitFor(() => expect(calls).toEqual(["claude/claude-haiku-4-5"]));
+    controller.abort();
+    await expect(run).rejects.toThrow("cancelled");
+    expect(calls).toEqual(["claude/claude-haiku-4-5"]);
+    expect(archives[0]).toHaveBeenCalled();
+  });
+
+  it("classifies Paseo's session limit, disabled provider and expired OAuth session as provider failures", () => {
+    expect(classifySummarizerFailure(new Error("You've hit your session limit"))).toBe("quota");
+    expect(classifySummarizerFailure(new Error("Provider 'claude' is disabled"))).toBe("unavailable");
+    expect(classifySummarizerFailure(new Error("OAuth session expired"))).toBe("auth");
+    expect(classifySummarizerFailure(new Error("Workspace w1 is not active or has no available directory"))).toBe(
+      "terminal",
+    );
   });
 });

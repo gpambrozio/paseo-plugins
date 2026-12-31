@@ -6,6 +6,7 @@ import {
   SUMMARY_MODEL_REPAIR_HINT,
   addFallbackProvider,
   availableFallbackOptions,
+  configPatch,
   moveFallbackProvider,
   needsSummaryModelRepair,
   removeFallbackProvider,
@@ -65,7 +66,7 @@ describe("ConfigSaveTracker", () => {
     let shown: HeraldConfig = tracker.loaded(initial);
 
     const result = await tracker.save(
-      attempt,
+      attempt, {},
       vi.fn(async () => {
         throw new Error('Expected "provider/model" format');
       }),
@@ -91,7 +92,7 @@ describe("ConfigSaveTracker", () => {
 
     let rejectFirst: (error: Error) => void = () => {};
     const first = tracker.save(
-      makeConfig("", true),
+      makeConfig("", true), {},
       () =>
         new Promise<HeraldConfig>((_resolve, reject) => {
           rejectFirst = reject;
@@ -104,8 +105,8 @@ describe("ConfigSaveTracker", () => {
 
     const repaired = makeConfig("codex/gpt-5.1-codex-mini", false);
     const second = tracker.save(
-      repaired,
-      vi.fn(async (cfg: HeraldConfig) => cfg),
+      repaired, {},
+      vi.fn(async () => repaired),
       (next) => {
         shown = next;
       },
@@ -132,7 +133,7 @@ describe("ConfigSaveTracker", () => {
     const toggled = makeConfig("codex/gpt-5.1-codex-mini", true);
 
     const first = tracker.save(
-      repaired,
+      repaired, {},
       () => {
         started.push("save1");
         return new Promise<HeraldConfig>((resolve) => {
@@ -147,7 +148,7 @@ describe("ConfigSaveTracker", () => {
     expect(started).toEqual(["save1"]);
 
     const second = tracker.save(
-      toggled,
+      toggled, {},
       () => {
         started.push("save2");
         return new Promise<HeraldConfig>((_resolve, reject) => {
@@ -173,5 +174,18 @@ describe("ConfigSaveTracker", () => {
     expect(tracker.lastPersisted()).toBe(repaired);
     expect(needsSummaryModelRepair(shown)).toBe(false);
     expect(shown.announce.finished).toBe(false);
+  });
+});
+
+describe("configPatch", () => {
+  it("sends only the fields that changed from the config the edit was made from", () => {
+    const base = makeConfig("claude/claude-haiku-4-5", true);
+    expect(configPatch(base, { ...base, announce: { ...base.announce, finished: false } })).toEqual({
+      announce: { finished: false },
+    });
+    expect(
+      configPatch(base, { ...base, summarizer: { ...base.summarizer, fallbackProviders: ["codex/gpt-6-luna"] } }),
+    ).toEqual({ summarizer: { fallbackProviders: ["codex/gpt-6-luna"] } });
+    expect(configPatch(base, base)).toEqual({});
   });
 });

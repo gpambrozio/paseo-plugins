@@ -49,6 +49,7 @@ import {
   moveFallbackProvider,
   needsSummaryModelRepair,
   removeFallbackProvider,
+  configPatch,
 } from "./config-state";
 import {
   kokoroSourceLabel,
@@ -201,8 +202,8 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
   }, [read, configTracker]);
 
   const saveConfig = useCallback(
-    async function saveConfig(next: HeraldConfig) {
-      const result = await configTracker.save(next, write, setConfig);
+    async function saveConfig(base: HeraldConfig, next: HeraldConfig) {
+      const result = await configTracker.save(next, configPatch(base, next), write, setConfig);
       if (result.stale) return;
       if (result.ok) {
         setConfigError(null);
@@ -436,7 +437,7 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
             options={modelOptions}
             disabled={config === null}
             onSelect={(value) => {
-              if (config !== null && value !== "") void saveConfig({ ...config, summarizer: { ...config.summarizer, provider: value } });
+              if (config !== null && value !== "") void saveConfig(config, { ...config, summarizer: { ...config.summarizer, provider: value } });
             }}
             theme={theme}
             compact={layout.compact}
@@ -460,7 +461,7 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
                     onPress={() => {
                       if (config === null) return;
                       const next = moveFallbackProvider(fallbackProviders, index, -1);
-                      void saveConfig({ ...config, summarizer: { ...config.summarizer, fallbackProviders: next } });
+                      void saveConfig(config, { ...config, summarizer: { ...config.summarizer, fallbackProviders: next } });
                     }}
                     style={[styles.iconButton, !canMoveUp ? styles.iconButtonDisabled : null]}
                   >
@@ -473,7 +474,7 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
                     onPress={() => {
                       if (config === null) return;
                       const next = moveFallbackProvider(fallbackProviders, index, 1);
-                      void saveConfig({ ...config, summarizer: { ...config.summarizer, fallbackProviders: next } });
+                      void saveConfig(config, { ...config, summarizer: { ...config.summarizer, fallbackProviders: next } });
                     }}
                     style={[styles.iconButton, !canMoveDown ? styles.iconButtonDisabled : null]}
                   >
@@ -486,7 +487,7 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
                     onPress={() => {
                       if (config === null) return;
                       const next = removeFallbackProvider(fallbackProviders, index);
-                      void saveConfig({ ...config, summarizer: { ...config.summarizer, fallbackProviders: next } });
+                      void saveConfig(config, { ...config, summarizer: { ...config.summarizer, fallbackProviders: next } });
                     }}
                     style={[styles.iconButton, configEditsDisabled ? styles.iconButtonDisabled : null]}
                   >
@@ -499,7 +500,7 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
           {fallbackProviders.length >= MAX_SUMMARIZER_FALLBACKS || fallbackOptions.length === 0 ? null : (
             <OptionPicker
               label="Add fallback model"
-              hint="Tried in order on auth/OAuth expiry, quota limits, timeouts, empty replies, or provider errors. Paseo's metadataGeneration.providers list is also appended automatically when configured."
+              hint="Tried in order on auth/OAuth expiry, quota limits, timeouts, empty replies, or provider errors."
               title="Add fallback model"
               searchPlaceholder="Search models or providers"
               value=""
@@ -508,12 +509,23 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
               onSelect={(value) => {
                 if (config === null || value === "") return;
                 const next = addFallbackProvider(config.summarizer.provider, fallbackProviders, value);
-                void saveConfig({ ...config, summarizer: { ...config.summarizer, fallbackProviders: next } });
+                void saveConfig(config, { ...config, summarizer: { ...config.summarizer, fallbackProviders: next } });
               }}
               theme={theme}
               compact={layout.compact}
             />
           )}
+          <SettingsSwitch
+            label="Also try Paseo's metadata providers"
+            hint="Off by default. When on, the providers listed under metadataGeneration.providers in Paseo's config are tried after the fallback models above."
+            value={config?.summarizer.inheritMetadataProviders ?? false}
+            disabled={configEditsDisabled}
+            onValueChange={(value) => {
+              if (config !== null) {
+                void saveConfig(config, { ...config, summarizer: { ...config.summarizer, inheritMetadataProviders: value } });
+              }
+            }}
+          />
         </SettingsSection>
         <SettingsSection
           title="Prompt"
@@ -531,7 +543,7 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
             value={config?.summarizer.prompt ?? ""}
             disabled={configEditsDisabled}
             onSave={(next) => {
-              if (config !== null) void saveConfig({ ...config, summarizer: { ...config.summarizer, prompt: next } });
+              if (config !== null) void saveConfig(config, { ...config, summarizer: { ...config.summarizer, prompt: next } });
             }}
             theme={theme}
             compact={layout.compact}
@@ -553,7 +565,7 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
             value={config?.cleanup.deleteHelpers ?? true}
             disabled={configEditsDisabled}
             onValueChange={(value) => {
-              if (config !== null) void saveConfig({ ...config, cleanup: { ...config.cleanup, deleteHelpers: value } });
+              if (config !== null) void saveConfig(config, { ...config, cleanup: { ...config.cleanup, deleteHelpers: value } });
             }}
           />
         </SettingsSection>
@@ -569,7 +581,7 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
               value={config?.announce[key] ?? true}
               disabled={configEditsDisabled}
               onValueChange={(value) => {
-                if (config !== null) void saveConfig({ ...config, announce: { ...config.announce, [key]: value } });
+                if (config !== null) void saveConfig(config, { ...config, announce: { ...config.announce, [key]: value } });
               }}
             />
           ))}
@@ -579,7 +591,7 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
             value={config?.subagents.announce ?? false}
             disabled={configEditsDisabled}
             onValueChange={(value) => {
-              if (config !== null) void saveConfig({ ...config, subagents: { ...config.subagents, announce: value } });
+              if (config !== null) void saveConfig(config, { ...config, subagents: { ...config.subagents, announce: value } });
             }}
           />
         </SettingsSection>
