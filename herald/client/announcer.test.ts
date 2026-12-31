@@ -251,6 +251,109 @@ describe("the announcer and a daemon speech engine that is not installed (#144)"
     expect(calls.renders).toBe(1);
   });
 
+  it("lets Test voice reach the daemon when an earlier availability check answers missing after the press (#144 review)", async function () {
+    // The first availability check is held until the test says so; later ones say installed.
+    const held: Array<(available: boolean) => void> = [];
+    const calls = { probes: 0, renders: 0 };
+    const settings = { ...DEFAULT_SPEECH, engine: "kokoro" };
+    const client = {
+      rpc(definition: unknown) {
+        const name = (definition as { name?: string }).name;
+        if (name === "settings.speech.read") {
+          return Promise.resolve({ status: "ready", revision: "1", values: settings });
+        }
+        if (definition === listSpeechVoices) {
+          calls.probes += 1;
+          if (calls.probes === 1) {
+            return new Promise(function hold(resolve) {
+              held.push((available) => resolve({ available, voices: [] }));
+            });
+          }
+          return Promise.resolve({ available: true, voices: [] });
+        }
+        if (definition === renderSpeech) {
+          calls.renders += 1;
+          return Promise.resolve(AUDIO);
+        }
+        return Promise.reject(new Error("not in this test: " + String(name)));
+      },
+      paseo: { agents: { list: () => new Promise(() => undefined), subscribe: () => () => undefined } },
+    } as unknown as PluginClientContext;
+    announcer = startAnnouncer(client);
+    const first = announcer.speakEntry({ summary: { status: "ready", text: "One.", model: "m" } } as never);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(held).toHaveLength(1);
+    // Pressed while the first check is still waiting for its answer.
+    const test = announcer.speakText("Test.", { force: true });
+    await vi.advanceTimersByTimeAsync(0);
+    held[0]?.(false);
+    await vi.advanceTimersByTimeAsync(0);
+    await first;
+    await test;
+    expect(calls.renders).toBe(1);
+    expect(web.playAudio).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not speak when the user mutes while the availability check is waiting", async function () {
+    const held: Array<(available: boolean) => void> = [];
+    const settings = { ...DEFAULT_SPEECH, engine: "kokoro" };
+    const client = {
+      rpc(definition: unknown) {
+        const name = (definition as { name?: string }).name;
+        if (name === "settings.speech.read") {
+          return Promise.resolve({ status: "ready", revision: "1", values: settings });
+        }
+        if (definition === listSpeechVoices) {
+          return new Promise(function hold(resolve) {
+            held.push((available) => resolve({ available, voices: [] }));
+          });
+        }
+        return Promise.reject(new Error("not in this test: " + String(name)));
+      },
+      paseo: { agents: { list: () => new Promise(() => undefined), subscribe: () => () => undefined } },
+    } as unknown as PluginClientContext;
+    announcer = startAnnouncer(client);
+    const done = announcer.speakEntry({ summary: { status: "ready", text: "One.", model: "m" } } as never);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(held).toHaveLength(1);
+    setMutedHere(true);
+    held[0]?.(false);
+    await vi.advanceTimersByTimeAsync(0);
+    await done;
+    expect(web.speak).not.toHaveBeenCalled();
+    expect(web.playAudio).not.toHaveBeenCalled();
+  });
+
+  it("does not speak when the client unloads while the availability check is waiting", async function () {
+    const held: Array<(available: boolean) => void> = [];
+    const settings = { ...DEFAULT_SPEECH, engine: "kokoro" };
+    const client = {
+      rpc(definition: unknown) {
+        const name = (definition as { name?: string }).name;
+        if (name === "settings.speech.read") {
+          return Promise.resolve({ status: "ready", revision: "1", values: settings });
+        }
+        if (definition === listSpeechVoices) {
+          return new Promise(function hold(resolve) {
+            held.push((available) => resolve({ available, voices: [] }));
+          });
+        }
+        return Promise.reject(new Error("not in this test: " + String(name)));
+      },
+      paseo: { agents: { list: () => new Promise(() => undefined), subscribe: () => () => undefined } },
+    } as unknown as PluginClientContext;
+    announcer = startAnnouncer(client);
+    const done = announcer.speakEntry({ summary: { status: "ready", text: "One.", model: "m" } } as never);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(held).toHaveLength(1);
+    announcer.stop();
+    held[0]?.(true);
+    await vi.advanceTimersByTimeAsync(0);
+    await done;
+    expect(web.speak).not.toHaveBeenCalled();
+    expect(web.playAudio).not.toHaveBeenCalled();
+  });
+
   it("checks again after a reload, which starts a new announcer", async function () {
     const { client, calls } = speechClient({ available: false });
     announcer = startAnnouncer(client);

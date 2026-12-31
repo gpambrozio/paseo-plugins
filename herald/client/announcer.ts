@@ -127,7 +127,9 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
    * engine is here, announcements skip `renderSpeech`, which would only throw
    * and make the daemon log an error for every announcement (#144). Cleared
    * when the speech settings change or *Test voice* is pressed, so an engine
-   * installed or configured since is tried again.
+   * installed or configured since is tried again. *Test voice* clears it when
+   * the test itself runs, not when it is pressed, so a check already in
+   * progress cannot mark the engine missing again before the test.
    */
   const unavailableEngines = new Set<DaemonSpeechEngine>();
   let lastSettingsKey: string | null = null;
@@ -188,12 +190,25 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
     }
   }
 
+  /**
+   * Bumped whenever a remembered "not installed" is dropped (*Test voice*,
+   * a speech settings change). A probe that started before the bump answers
+   * for the state before it, so its "missing" answer is not remembered.
+   */
+  let engineMemoryGeneration = 0;
+
+  function forgetUnavailableEngines(): void {
+    engineMemoryGeneration += 1;
+    unavailableEngines.clear();
+  }
+
   async function daemonEngineAvailable(engine: DaemonSpeechEngine): Promise<boolean> {
     if (unavailableEngines.has(engine)) return false;
+    const generation = engineMemoryGeneration;
     try {
       const result = await client.rpc(listSpeechVoices, { engine, includeVoices: false });
       if (result.available) return true;
-      markUnavailable(engine);
+      if (generation === engineMemoryGeneration) markUnavailable(engine);
       return false;
     } catch {
       return true;
@@ -217,15 +232,20 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
       return;
     }
     const settingsKey = JSON.stringify(settings);
-    if (lastSettingsKey !== null && settingsKey !== lastSettingsKey) unavailableEngines.clear();
+    if (lastSettingsKey !== null && settingsKey !== lastSettingsKey) forgetUnavailableEngines();
     lastSettingsKey = settingsKey;
     const rate = Number(settings.rate);
-    if (
-      (settings.engine === "say" || settings.engine === "kokoro") &&
-      canPlayAudio() &&
-      (await daemonEngineAvailable(settings.engine))
-    ) {
+    if ((settings.engine === "say" || settings.engine === "kokoro") && canPlayAudio()) {
       const engine = settings.engine;
+      const available = await daemonEngineAvailable(engine);
+      // The availability answer can take a while: the user can mute, or a
+      // reload can unload this client, while it is on its way.
+      if (!allowed()) return;
+      if (!available) {
+        if (!canSpeak()) return;
+        await speak(text, { voice: settings.voice, rate });
+        return;
+      }
       const voice = engine === "kokoro" ? settings.kokoroVoice : settings.sayVoice;
       try {
         const audio = await client.rpc(renderSpeech, { engine, text, voice, rate });
@@ -240,12 +260,15 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
         // when the daemon now says it is missing. A one-off render failure
         // leaves the next announcement free to try the daemon again.
         if (!unavailableEngines.has(engine)) {
+          const generation = engineMemoryGeneration;
           try {
             const probe = await client.rpc(listSpeechVoices, { engine, includeVoices: false });
-            if (!probe.available) markUnavailable(engine, error);
+            if (!probe.available && generation === engineMemoryGeneration) markUnavailable(engine, error);
           } catch {
             // Unknown; try again next time.
           }
+          // This second availability answer can take a while too.
+          if (!allowed()) return;
         }
         if (!warnedSay) {
           warnedSay = true;
@@ -257,15 +280,17 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
     await speak(text, { voice: settings.voice, rate });
   }
 
-  function deliver(text: string, settings: SpeechSettings, bypassMute = false): Promise<void> {
-    const next = chain.then(
-      function run() {
-        return deliverNow(text, settings, bypassMute);
-      },
-      function runAfterFailure() {
-        return deliverNow(text, settings, bypassMute);
-      },
-    );
+  function deliver(
+    text: string,
+    settings: SpeechSettings,
+    bypassMute = false,
+    recheckEngine = false,
+  ): Promise<void> {
+    async function run(): Promise<void> {
+      if (recheckEngine) forgetUnavailableEngines();
+      await deliverNow(text, settings, bypassMute);
+    }
+    const next = chain.then(run, run);
     chain = next.catch(() => {});
     return next;
   }
@@ -355,12 +380,14 @@ export function startAnnouncer(client: PluginClientContext): Announcer {
     async speakText(text, options) {
       primeSpeech();
       const settings = await readSettings();
-      // *Test voice* is an explicit check, so a remembered "not installed" is dropped first.
-      if (options?.force === true) unavailableEngines.clear();
       const force = options?.force === true;
       const blocked = force ? null : blockedMessage(settings);
       if (blocked !== null) return blocked;
-      await deliver(text, settings, force);
+      // *Test voice* is an explicit check, so a remembered "not installed" is
+      // dropped first, but only once the test itself runs: clearing it here,
+      // while an earlier delivery's availability check is still in flight,
+      // would let that check mark the engine missing again before the test (#144).
+      await deliver(text, settings, force, force);
       return null;
     },
   };
