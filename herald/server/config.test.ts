@@ -266,42 +266,6 @@ describe("readHeraldConfig", () => {
     ]);
   });
 
-  it("loads valid openaiCompatibleFallback and recovers cleanly when malformed", async () => {
-    await saveRawConfig({
-      summarizer: {
-        provider: "codex/gpt-6-luna",
-        openaiCompatibleFallback: {
-          baseUrl: "http://127.0.0.1:4000",
-          model: "gemini-free-lite",
-          apiKeyEnv: "LITELLM_KEY",
-        },
-      },
-    });
-    expect((await readHeraldConfig()).summarizer.openaiCompatibleFallback).toEqual({
-      baseUrl: "http://127.0.0.1:4000",
-      model: "gemini-free-lite",
-      apiKeyEnv: "LITELLM_KEY",
-    });
-
-    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      await saveRawConfig({
-        summarizer: {
-          provider: "codex/gpt-6-luna",
-          openaiCompatibleFallback: { baseUrl: "ftp://bad", model: "" },
-        },
-        announce: { question: true, plan: true, permission: false, finished: false, error: true },
-      });
-      const recovered = await readHeraldConfig();
-      expect(recovered.summarizer.provider).toBe("codex/gpt-6-luna");
-      expect(recovered.summarizer.openaiCompatibleFallback).toBeNull();
-      expect(recovered.announce.finished).toBe(false);
-      expect(warned).toHaveBeenCalledTimes(1);
-    } finally {
-      warned.mockRestore();
-    }
-  });
-
   it("returns fresh defaults on missing file and invalid JSON without mutating DEFAULT_CONFIG", async () => {
     const missing = await readHeraldConfig();
     expect(missing).toEqual(DEFAULT_CONFIG);

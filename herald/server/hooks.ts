@@ -313,7 +313,6 @@ export function registerHooks(server: PluginLifecycleRegistration, deps: HookDep
             paseo,
             provider: config.summarizer.provider,
             fallbackProviders: config.summarizer.fallbackProviders,
-            openaiCompatibleFallback: config.summarizer.openaiCompatibleFallback,
             ...(deps.health === undefined ? {} : { health: deps.health }),
             timeoutMs: config.summarizer.timeoutMs,
             prompt: config.summarizer.prompt,

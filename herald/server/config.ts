@@ -20,12 +20,10 @@ import {
   DEFAULT_SUMMARY_PROMPT,
   FallbackProvidersSchema,
   HeraldConfigSchema,
-  OpenAiCompatibleFallbackSchema,
   ProviderModelSchema,
   ReadHeraldConfigSchema,
   SummarizerTimeoutSchema,
   type HeraldConfig,
-  type OpenAiCompatibleFallback,
 } from "../shared/herald";
 import { dataPath } from "./data-dir";
 
@@ -93,7 +91,6 @@ function recoverPartialConfig(json: Record<string, unknown>): {
   const summarizer = {
     provider: DEFAULT_SUMMARIZER.provider,
     fallbackProviders: [...DEFAULT_SUMMARIZER_FALLBACKS],
-    openaiCompatibleFallback: null as OpenAiCompatibleFallback | null,
     timeoutMs: DEFAULT_SUMMARIZER.timeoutMs,
     prompt: DEFAULT_SUMMARY_PROMPT,
   };
@@ -131,20 +128,6 @@ function recoverPartialConfig(json: Record<string, unknown>): {
         summarizer.fallbackProviders = [...parsedFallbacks.data];
       } else {
         summarizer.fallbackProviders = [];
-      }
-    }
-    if ("openaiCompatibleFallback" in json.summarizer) {
-      const rawCompat = json.summarizer.openaiCompatibleFallback;
-      if (rawCompat === null) {
-        summarizer.openaiCompatibleFallback = null;
-      } else {
-        const parsedCompat = OpenAiCompatibleFallbackSchema.safeParse(rawCompat);
-        if (parsedCompat.success) {
-          summarizer.openaiCompatibleFallback = parsedCompat.data;
-        } else {
-          summarizer.openaiCompatibleFallback = null;
-          invalidFields.push("summarizer.openaiCompatibleFallback");
-        }
       }
     }
   }

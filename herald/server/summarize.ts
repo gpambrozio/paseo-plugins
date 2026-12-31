@@ -19,7 +19,6 @@ import {
   MAX_SUMMARIZER_FALLBACKS,
   normalizeProviderModel,
   type AttentionReason,
-  type OpenAiCompatibleFallback,
   type PromptPlaceholder,
 } from "../shared/herald";
 import { HELPER_LABELS, deleteAgent } from "./cleanup";
@@ -57,10 +56,6 @@ export interface SummarizerDeps {
   health?: ProviderHealthTracker;
   /** Append Paseo's `metadataGeneration.providers` entries after explicit fallbacks. Defaults to true. */
   includePaseoMetadataProviders?: boolean;
-  /** Optional direct OpenAI-compatible HTTP endpoint tried only after all Paseo pools fail. */
-  openaiCompatibleFallback?: OpenAiCompatibleFallback | null;
-  /** Fetch override for unit tests. */
-  fetchImpl?: typeof fetch;
   /** Optional observer invoked whenever a candidate fails (for alerting/metrics). */
   onProviderFailure?: (info: { provider: string; kind: SummarizerFailureKind; detail: string }) => void;
   timeoutMs: number;
@@ -829,51 +824,6 @@ async function summarizeWithProvider(
   }
 }
 
-async function summarizeWithOpenAiCompatible(
-  request: SummaryRequest,
-  deps: SummarizerDeps,
-  fallback: OpenAiCompatibleFallback,
-): Promise<Summary> {
-  const trimmedBase = fallback.baseUrl.replace(/\/+$/, "");
-  const endpoint = `${trimmedBase}${/\/v1$/i.test(trimmedBase) ? "" : "/v1"}/chat/completions`;
-  const token =
-    fallback.apiKeyEnv !== undefined
-      ? process.env[fallback.apiKeyEnv]?.trim()
-      : fallback.apiKey?.trim();
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (token) headers.Authorization = `Bearer ${token}`;
-
-  const fetchFn = deps.fetchImpl ?? fetch;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.min(deps.timeoutMs, 30_000));
-  let response: Response;
-  try {
-    response = await fetchFn(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model: fallback.model,
-        messages: [{ role: "user", content: buildPrompt(request, deps.prompt) }],
-        max_tokens: 150,
-        temperature: 0.2,
-      }),
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
-  }
-  if (!response.ok) {
-    const bodyText = sanitizeDiagnostic(await response.text().catch(() => ""), 160);
-    throw new Error(`HTTP ${response.status}${bodyText ? `: ${bodyText}` : ""}`);
-  }
-  const payload = (await response.json()) as {
-    choices?: Array<{ message?: { content?: unknown } }>;
-  };
-  const content = payload?.choices?.[0]?.message?.content;
-  const text = typeof content === "string" ? content : null;
-  return { text: parseSummaryText(text), model: `openai-compat/${fallback.model}` };
-}
-
 export async function summarize(request: SummaryRequest, deps: SummarizerDeps): Promise<Summary> {
   const baseChain = summarizerProviderChain(deps.provider, deps.fallbackProviders ?? DEFAULT_SUMMARIZER_FALLBACKS);
   const paseoTail =
@@ -924,23 +874,6 @@ export async function summarize(request: SummaryRequest, deps: SummarizerDeps): 
       console.warn(
         `[herald] ${authTag}summary on ${sanitizeDiagnostic(provider, 80)} failed (${kind}: ${detail}); trying ${sanitizeDiagnostic(nextProvider, 80)}`,
       );
-    }
-  }
-
-  const compat = deps.openaiCompatibleFallback;
-  if (compat !== null && compat !== undefined) {
-    const compatLabel = `openai-compat/${sanitizeDiagnostic(compat.model, 80)}`;
-    console.warn(`[herald] all Paseo summarizer pools failed; trying OpenAI-compatible fallback ${compatLabel}`);
-    try {
-      const summary = await summarizeWithOpenAiCompatible(request, deps, compat);
-      deps.health?.recordSuccess(compatLabel);
-      return summary;
-    } catch (error) {
-      lastError = error;
-      const kind = classifySummarizerFailure(error);
-      const detail = sanitizeDiagnostic(error instanceof Error ? error.message : String(error), 120);
-      deps.health?.recordFailure(compatLabel, kind, detail);
-      deps.onProviderFailure?.({ provider: compatLabel, kind, detail });
     }
   }
 
