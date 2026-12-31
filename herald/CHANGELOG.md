@@ -7,6 +7,30 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-herald` and tagged here, so a version is something to install and a line to
 read before you move.
 
+## [0.12.0] — 2026-12-31
+
+### Added
+
+- **Summary helpers fail over to other providers when the primary fails.** When the configured
+  summarizer fails because of an expired login or 401/403, quota or billing limits, a timeout, an
+  empty reply, or an unavailable provider, Herald tries each `provider/model` in
+  `summarizer.fallbackProviders`. Before each attempt it checks which providers are available and
+  skips ones that recently failed for a few minutes. One deadline, `summarizer.timeoutMs`, covers
+  the whole chain, and each attempt gets only the time left. A chain stops when the agent starts a
+  new turn or is archived, and when the plugin unloads. Request-local failures, such as an invalid
+  primary model, a missing workspace, a workspace with no available directory, a tool-use refusal,
+  or a deleted caller agent, stop without trying other providers. Settings › Plugins › Herald ›
+  Summaries can add, reorder and remove fallback providers. The providers Paseo lists under
+  `metadataGeneration.providers` are tried after them only when *Also try Paseo's metadata
+  providers* is turned on, which is off by default. The summary card names the provider that
+  actually wrote it. (#143)
+
+### Changed
+
+- **Settings are saved as the fields that changed.** The settings screen sends only the fields an
+  edit changed, and the daemon merges them into the saved config. A client still on 0.10.0, or two
+  quick edits made from the same screen, no longer reset fields they did not mean to change.
+
 ## [0.10.0] — 2026-12-23
 
 ### Added
