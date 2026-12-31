@@ -11,19 +11,21 @@
  * Async function expressions only; see `client/herald.tsx`.
  */
 import { type PluginSurfaceProps, usePaseo, useRpc, useSettings } from "@getpaseo/plugin/client";
-import { useToast } from "@getpaseo/plugin/client/react-native";
+import { useToast, Icon } from "@getpaseo/plugin/client/react-native";
 import {
   SettingsAction,
   SettingsGroup,
+  SettingsRow,
   SettingsSection,
   SettingsSelect,
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 
 import {
   ANNOUNCE_KEYS,
+  MAX_SUMMARIZER_FALLBACKS,
   listSpeechVoices,
   readConfig,
   writeConfig,
@@ -39,6 +41,16 @@ import {
   type SpeechSettings,
 } from "../shared/settings";
 import { getAnnouncer, mirrorSettings } from "./announcer";
+import {
+  ConfigSaveTracker,
+  SUMMARY_MODEL_REPAIR_HINT,
+  addFallbackProvider,
+  availableFallbackOptions,
+  moveFallbackProvider,
+  needsSummaryModelRepair,
+  removeFallbackProvider,
+  configPatch,
+} from "./config-state";
 import {
   kokoroSourceLabel,
   kokoroVoiceHint,
@@ -172,13 +184,14 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
   );
 
   // ---- daemon config ------------------------------------------------------
+  const configTracker = useMemo(() => new ConfigSaveTracker(), []);
   const [config, setConfig] = useState<HeraldConfig | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     read({})
       .then((loaded) => {
-        if (!cancelled) setConfig(loaded);
+        if (!cancelled) setConfig(configTracker.loaded(loaded));
       })
       .catch((caught: unknown) => {
         if (!cancelled) setConfigError(errorText(caught));
@@ -186,20 +199,20 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
     return () => {
       cancelled = true;
     };
-  }, [read]);
+  }, [read, configTracker]);
 
   const saveConfig = useCallback(
-    async function saveConfig(next: HeraldConfig) {
-      setConfig(next);
-      try {
-        setConfig(await write(next));
+    async function saveConfig(base: HeraldConfig, next: HeraldConfig) {
+      const result = await configTracker.save(next, configPatch(base, next), write, setConfig);
+      if (result.stale) return;
+      if (result.ok) {
         setConfigError(null);
-      } catch (caught) {
-        setConfigError(errorText(caught));
-        toast.error(errorText(caught));
+      } else {
+        setConfigError(result.error);
+        toast.error(result.error);
       }
     },
-    [write, toast],
+    [write, toast, configTracker],
   );
 
   const [models, setModels] = useState<PickerOption[]>([]);
@@ -237,12 +250,28 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
     return [{ label: current, value: current, detail: "typed in" }, ...models];
   }, [models, config]);
 
+  const fallbackProviders = config?.summarizer.fallbackProviders ?? [];
+  const fallbackOptions = useMemo((): PickerOption[] => {
+    return availableFallbackOptions(config?.summarizer.provider ?? "", fallbackProviders, models);
+  }, [config?.summarizer.provider, fallbackProviders, models]);
+
+  const needsModelRepair = needsSummaryModelRepair(config);
+  const configEditsDisabled = config === null || needsModelRepair;
+
   const styles = useMemo(
     () => ({
       screen: { flex: 1, backgroundColor: theme.colors.surface0 },
       content: { padding: layout.compact ? 12 : 20, gap: 16 },
       note: { color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 17 },
+      warning: { color: theme.colors.statusWarning, fontSize: 13 },
       error: { color: theme.colors.statusDanger, fontSize: 13 },
+      fallbackActions: { flexDirection: "row" as const, alignItems: "center" as const, gap: 4 },
+      iconButton: {
+        padding: 6,
+        borderRadius: 6,
+        backgroundColor: theme.colors.surface1,
+      },
+      iconButtonDisabled: { opacity: 0.35 },
     }),
     [theme, layout.compact],
   );
@@ -408,10 +437,94 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
             options={modelOptions}
             disabled={config === null}
             onSelect={(value) => {
-              if (config !== null && value !== "") void saveConfig({ ...config, summarizer: { ...config.summarizer, provider: value } });
+              if (config !== null && value !== "") void saveConfig(config, { ...config, summarizer: { ...config.summarizer, provider: value } });
             }}
             theme={theme}
             compact={layout.compact}
+          />
+          {needsModelRepair ? <Text style={styles.warning}>{SUMMARY_MODEL_REPAIR_HINT}</Text> : null}
+          {fallbackProviders.map((entry, index) => {
+            const matched = models.find((option) => option.value === entry);
+            const canMoveUp = !configEditsDisabled && index > 0;
+            const canMoveDown = !configEditsDisabled && index < fallbackProviders.length - 1;
+            return (
+              <SettingsRow
+                key={entry}
+                label={`${index + 1}. ${matched?.label ?? entry}`}
+                hint={entry}
+              >
+                <View style={styles.fallbackActions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Move ${entry} up`}
+                    disabled={!canMoveUp}
+                    onPress={() => {
+                      if (config === null) return;
+                      const next = moveFallbackProvider(fallbackProviders, index, -1);
+                      void saveConfig(config, { ...config, summarizer: { ...config.summarizer, fallbackProviders: next } });
+                    }}
+                    style={[styles.iconButton, !canMoveUp ? styles.iconButtonDisabled : null]}
+                  >
+                    <Icon name="ArrowUp" size={14} color={theme.colors.foreground} />
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Move ${entry} down`}
+                    disabled={!canMoveDown}
+                    onPress={() => {
+                      if (config === null) return;
+                      const next = moveFallbackProvider(fallbackProviders, index, 1);
+                      void saveConfig(config, { ...config, summarizer: { ...config.summarizer, fallbackProviders: next } });
+                    }}
+                    style={[styles.iconButton, !canMoveDown ? styles.iconButtonDisabled : null]}
+                  >
+                    <Icon name="ArrowDown" size={14} color={theme.colors.foreground} />
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${entry}`}
+                    disabled={configEditsDisabled}
+                    onPress={() => {
+                      if (config === null) return;
+                      const next = removeFallbackProvider(fallbackProviders, index);
+                      void saveConfig(config, { ...config, summarizer: { ...config.summarizer, fallbackProviders: next } });
+                    }}
+                    style={[styles.iconButton, configEditsDisabled ? styles.iconButtonDisabled : null]}
+                  >
+                    <Icon name="X" size={14} color={theme.colors.foreground} />
+                  </Pressable>
+                </View>
+              </SettingsRow>
+            );
+          })}
+          {fallbackProviders.length >= MAX_SUMMARIZER_FALLBACKS || fallbackOptions.length === 0 ? null : (
+            <OptionPicker
+              label="Add fallback model"
+              hint="Tried in order on auth/OAuth expiry, quota limits, timeouts, empty replies, or provider errors."
+              title="Add fallback model"
+              searchPlaceholder="Search models or providers"
+              value=""
+              options={fallbackOptions}
+              disabled={configEditsDisabled}
+              onSelect={(value) => {
+                if (config === null || value === "") return;
+                const next = addFallbackProvider(config.summarizer.provider, fallbackProviders, value);
+                void saveConfig(config, { ...config, summarizer: { ...config.summarizer, fallbackProviders: next } });
+              }}
+              theme={theme}
+              compact={layout.compact}
+            />
+          )}
+          <SettingsSwitch
+            label="Also try Paseo's metadata providers"
+            hint="Off by default. When on, the providers listed under metadataGeneration.providers in Paseo's config are tried after the fallback models above."
+            value={config?.summarizer.inheritMetadataProviders ?? false}
+            disabled={configEditsDisabled}
+            onValueChange={(value) => {
+              if (config !== null) {
+                void saveConfig(config, { ...config, summarizer: { ...config.summarizer, inheritMetadataProviders: value } });
+              }
+            }}
           />
         </SettingsSection>
         <SettingsSection
@@ -428,9 +541,9 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
             label="Summary prompt"
             hint="Opens the prompt for editing, with the list of placeholders Herald fills in."
             value={config?.summarizer.prompt ?? ""}
-            disabled={config === null}
+            disabled={configEditsDisabled}
             onSave={(next) => {
-              if (config !== null) void saveConfig({ ...config, summarizer: { ...config.summarizer, prompt: next } });
+              if (config !== null) void saveConfig(config, { ...config, summarizer: { ...config.summarizer, prompt: next } });
             }}
             theme={theme}
             compact={layout.compact}
@@ -450,9 +563,9 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
             label="Delete the helper when it is done"
             hint="Off keeps every helper session, so you can read what it was asked and what it answered."
             value={config?.cleanup.deleteHelpers ?? true}
-            disabled={config === null}
+            disabled={configEditsDisabled}
             onValueChange={(value) => {
-              if (config !== null) void saveConfig({ ...config, cleanup: { ...config.cleanup, deleteHelpers: value } });
+              if (config !== null) void saveConfig(config, { ...config, cleanup: { ...config.cleanup, deleteHelpers: value } });
             }}
           />
         </SettingsSection>
@@ -466,9 +579,9 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
               label={ANNOUNCE_LABELS[key].label}
               hint={ANNOUNCE_LABELS[key].hint}
               value={config?.announce[key] ?? true}
-              disabled={config === null}
+              disabled={configEditsDisabled}
               onValueChange={(value) => {
-                if (config !== null) void saveConfig({ ...config, announce: { ...config.announce, [key]: value } });
+                if (config !== null) void saveConfig(config, { ...config, announce: { ...config.announce, [key]: value } });
               }}
             />
           ))}
@@ -476,9 +589,9 @@ export function HeraldSettingsScreen(props: PluginSurfaceProps) {
             label="Agents started by another agent"
             hint="Subagents and FirstMate workers report to the agent that started them, and Paseo tells it when they finish, fail or need a permission, so you hear that agent instead. Off also silences what that agent is never told: their later turns you start yourself, and any started without a finish notification. On announces both."
             value={config?.subagents.announce ?? false}
-            disabled={config === null}
+            disabled={configEditsDisabled}
             onValueChange={(value) => {
-              if (config !== null) void saveConfig({ ...config, subagents: { ...config.subagents, announce: value } });
+              if (config !== null) void saveConfig(config, { ...config, subagents: { ...config.subagents, announce: value } });
             }}
           />
         </SettingsSection>

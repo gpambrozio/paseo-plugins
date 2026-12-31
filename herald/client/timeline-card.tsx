@@ -141,6 +141,9 @@ export function HeraldTimelineCard({ theme, layout, item }: PluginTimelineItemPr
       {card.summary.status === "failed" ? (
         <Text style={styles.note}>Summary failed: {card.summary.error}</Text>
       ) : null}
+      {card.summary.status === "ready" ? (
+        <Text style={styles.note}>Written by {card.summary.model}</Text>
+      ) : null}
     </View>
   );
 }

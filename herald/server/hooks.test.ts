@@ -11,7 +11,13 @@ import type { AgentPermissionRequest, AgentTimelineItem } from "./host-types";
 import { DEFAULT_CONFIG, DEFAULT_SUMMARY_PROMPT, type AttentionEntry, type HeraldConfig } from "../shared/herald";
 import { registerHooks, type HookDeps } from "./hooks";
 import { AttentionStore } from "./store";
-import { HELPER_TITLE, type Summary, type SummaryRequest, type SummarizerDeps } from "./summarize";
+import {
+  HELPER_TITLE,
+  summarize as realSummarize,
+  type Summary,
+  type SummaryRequest,
+  type SummarizerDeps,
+} from "./summarize";
 
 type Handler<Name extends keyof PluginHookEvents> = (
   event: PluginHookEvents[Name],
@@ -32,14 +38,14 @@ type Emitted<Name extends keyof PluginHookEvents> = Name extends "agent.turn.aft
  * did: the `timeline` a test writes on the event is what the daemon's timeline
  * holds for that turn, and the hooks have to read it back with `readTurn`.
  */
-function fakeServer(): {
+function fakeServer(paseo: PaseoApi = {} as PaseoApi): {
   server: PluginLifecycleRegistration;
   emit: <Name extends keyof PluginHookEvents>(name: Name, event: Emitted<Name>) => Promise<void>;
   turns: Map<string | null, AgentTimelineItem[]>;
 } {
   const handlers: Handlers = {};
   const turns = new Map<string | null, AgentTimelineItem[]>();
-  const context = { paseo: {} as PaseoApi, signal: new AbortController().signal };
+  const context = { paseo, signal: new AbortController().signal };
   const server = {
     addHook(name: keyof PluginHookEvents, handler: Handler<keyof PluginHookEvents>) {
       (handlers as Record<string, unknown>)[name] = handler;
@@ -102,12 +108,14 @@ function setup(
   overrides: Partial<Omit<HookDeps, "summarize" | "isRunning">> & {
     summarize?: SummarizeMock;
     isRunning?: RunningMock;
+    paseo?: PaseoApi;
   } = {},
   config: HeraldConfig = DEFAULT_CONFIG,
 ) {
+  const { paseo, ...hookOverrides } = overrides;
   const store = new AttentionStore(null);
   const summarize: SummarizeMock =
-    overrides.summarize ??
+    hookOverrides.summarize ??
     vi.fn(async (_request: SummaryRequest, _deps: SummarizerDeps): Promise<Summary> => ({
       text: "Login fix asks which database to use: Postgres or SQLite.",
       model: "claude/claude-haiku-4-5",
@@ -115,7 +123,7 @@ function setup(
   const publish = vi.fn(
     async (_paseo: PaseoApi, _entry: AttentionEntry, _options?: { superseded?: boolean }) => {},
   );
-  const { server, emit, turns } = fakeServer();
+  const { server, emit, turns } = fakeServer(paseo);
   const cleanup = registerHooks(server, {
     store,
     readConfig: async () => config,
@@ -124,7 +132,7 @@ function setup(
     // Not running unless a test says so, so the existing ones are unaffected.
     isRunning: async () => false,
     publish,
-    ...overrides,
+    ...hookOverrides,
     summarize,
   });
   return { store, summarize, publish, emit, cleanup };
@@ -605,6 +613,192 @@ describe("registerHooks", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(peak).toBe(1);
   });
+
+  it("publishes a ready card when a configured fallback succeeds after a primary quota error", async () => {
+    const finishes = [
+      { status: "error" as const, final: null, error: "You've hit your weekly limit", lastMessage: null },
+      { status: "idle" as const, final: null, error: null, lastMessage: '{"speech":"Login fix is ready via backup."}' },
+    ];
+    let call = 0;
+    const create = vi.fn(async (_options: { config: { provider: string } }) => {
+      const finish = finishes[call] ?? finishes[finishes.length - 1]!;
+      call += 1;
+      return {
+        id: `h${call}`,
+        waitForFinish: vi.fn(async () => finish),
+        archive: vi.fn(async () => ({ archivedAt: "now" })),
+        respondToPermission: vi.fn(async () => {}),
+      };
+    });
+    const paseo = { workspaces: { ref: () => ({ agents: { create } }) } } as unknown as PaseoApi;
+    const liveHelpers = new Set<string>();
+    const config: HeraldConfig = {
+      ...DEFAULT_CONFIG,
+      summarizer: {
+        ...DEFAULT_CONFIG.summarizer,
+        provider: "claude/claude-haiku-4-5",
+        fallbackProviders: ["codex/gpt-5.1-codex-mini"],
+      },
+      cleanup: { deleteHelpers: false },
+    };
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { store, publish, emit } = setup(
+        { paseo, liveHelpers, summarize: vi.fn(realSummarize) },
+        config,
+      );
+      await emit("agent.turn.after", { agent, turnId: "t1", outcome: { kind: "completed" }, timeline });
+      await settle();
+      const expected = {
+        status: "ready",
+        text: "Login fix is ready via backup.",
+        model: "codex/gpt-5.1-codex-mini",
+      };
+      expect(store.get("a1")?.summary).toEqual(expected);
+      expect(publish.mock.calls.map((c) => c[1].summary.status)).toEqual(["pending", "ready"]);
+      expect(publish.mock.calls[1]?.[1].summary).toEqual(expected);
+      expect([...liveHelpers]).toEqual(["h1", "h2"]);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("retries the configured fallback and logs AUTH_FAILURE on a 403 insufficient permissions error", async () => {
+    const create = vi.fn(async (options: { config: { provider: string } }) => ({
+      id: options.config.provider === "claude/claude-haiku-4-5" ? "h1" : "h2",
+      waitForFinish: vi.fn(async () =>
+        options.config.provider === "claude/claude-haiku-4-5"
+          ? {
+              status: "error" as const,
+              final: null,
+              error: "403 Forbidden: Insufficient permissions for this API key",
+              lastMessage: null,
+            }
+          : {
+              status: "idle" as const,
+              final: null,
+              error: null,
+              lastMessage: '{"speech":"Fallback after 403."}',
+            },
+      ),
+      archive: vi.fn(async () => ({ archivedAt: "now" })),
+      respondToPermission: vi.fn(async () => {}),
+    }));
+    const paseo = { workspaces: { ref: () => ({ agents: { create } }) } } as unknown as PaseoApi;
+    const config: HeraldConfig = {
+      ...DEFAULT_CONFIG,
+      summarizer: {
+        ...DEFAULT_CONFIG.summarizer,
+        provider: "claude/claude-haiku-4-5",
+        fallbackProviders: ["codex/gpt-5.1-codex-mini"],
+      },
+      cleanup: { deleteHelpers: false },
+    };
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { store, publish, emit } = setup({ paseo, summarize: vi.fn(realSummarize) }, config);
+      await emit("agent.turn.after", { agent, turnId: "t1", outcome: { kind: "completed" }, timeline });
+      await settle();
+      expect(create).toHaveBeenCalledTimes(2);
+      expect(String(warnSpy.mock.calls[0]?.[0] ?? "")).toContain("AUTH_FAILURE");
+      expect(store.get("a1")?.summary).toEqual({
+        status: "ready",
+        text: "Fallback after 403.",
+        model: "codex/gpt-5.1-codex-mini",
+      });
+      expect(publish.mock.calls.map((c) => c[1].summary.status)).toEqual(["pending", "ready"]);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("publishes a failed card with fallback speech when all configured fallbacks are exhausted", async () => {
+    let call = 0;
+    const create = vi.fn(async (_options: { config: { provider: string } }) => {
+      call += 1;
+      return {
+        id: `h${call}`,
+        waitForFinish: vi.fn(async () => ({
+          status: "error" as const,
+          final: null,
+          error: "429 Too Many Requests",
+          lastMessage: null,
+        })),
+        archive: vi.fn(async () => ({ archivedAt: "now" })),
+        respondToPermission: vi.fn(async () => {}),
+      };
+    });
+    const paseo = { workspaces: { ref: () => ({ agents: { create } }) } } as unknown as PaseoApi;
+    const config: HeraldConfig = {
+      ...DEFAULT_CONFIG,
+      summarizer: {
+        ...DEFAULT_CONFIG.summarizer,
+        provider: "claude/claude-haiku-4-5",
+        fallbackProviders: ["codex/gpt-5.1-codex-mini"],
+      },
+      cleanup: { deleteHelpers: false },
+    };
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { store, publish, emit } = setup({ paseo, summarize: vi.fn(realSummarize) }, config);
+      await emit("agent.turn.after", { agent, turnId: "t1", outcome: { kind: "completed" }, timeline });
+      await settle();
+      expect(create).toHaveBeenCalledTimes(2);
+      expect(store.get("a1")?.summary).toEqual({
+        status: "failed",
+        error: "429 Too Many Requests",
+        fallback: "Login fix finished. I fixed auth.ts and added a test.",
+      });
+      expect(publish.mock.calls.map((c) => c[1].summary.status)).toEqual(["pending", "failed"]);
+    } finally {
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("keeps disabled announcements off and suppresses summarize when provider is invalid or empty", async () => {
+    for (const provider of ["", "claude-haiku"]) {
+      const config: HeraldConfig = {
+        ...DEFAULT_CONFIG,
+        summarizer: { ...DEFAULT_CONFIG.summarizer, provider, fallbackProviders: ["codex/gpt-5.1-codex-mini"] },
+        announce: { ...DEFAULT_CONFIG.announce, finished: false, question: true },
+      };
+      const { store, summarize, publish, emit } = setup({}, config);
+      await emit("agent.turn.after", { agent, turnId: "t1", outcome: { kind: "completed" }, timeline });
+      expect(store.get("a1")?.summary.status).toBe("off");
+      expect(summarize).not.toHaveBeenCalled();
+      expect(publish).not.toHaveBeenCalled();
+
+      await emit("agent.permission.before", { agent, request: question });
+      await settle();
+      expect(store.get("a1")?.summary.status).toBe("failed");
+      expect(summarize).not.toHaveBeenCalled();
+      expect(publish.mock.calls.map((c) => c[1].summary.status)).toEqual(["failed"]);
+    }
+  });
+
+  it("suppresses invalid-primary completion cards when the agent is already running again", async () => {
+    const config: HeraldConfig = {
+      ...DEFAULT_CONFIG,
+      summarizer: { ...DEFAULT_CONFIG.summarizer, provider: "", fallbackProviders: [] },
+      announce: { ...DEFAULT_CONFIG.announce, finished: true },
+    };
+    const running = setup({ isRunning: vi.fn(async () => true) }, config);
+    await running.emit("agent.turn.after", { agent, turnId: "t1", outcome: { kind: "completed" }, timeline });
+    await settle();
+    expect(running.store.get("a1")).toBeNull();
+    expect(running.publish).not.toHaveBeenCalled();
+    expect(running.summarize).not.toHaveBeenCalled();
+
+    const idle = setup({ isRunning: vi.fn(async () => false) }, config);
+    await idle.emit("agent.turn.after", { agent, turnId: "t2", outcome: { kind: "completed" }, timeline });
+    await settle();
+    expect(idle.store.get("a1")?.summary.status).toBe("failed");
+    expect(idle.publish.mock.calls.map((c) => c[1].summary.status)).toEqual(["failed"]);
+    expect(idle.summarize).not.toHaveBeenCalled();
+  });
 });
 
 describe("reading the turn that ended", () => {
@@ -643,5 +837,46 @@ describe("reading the turn that ended", () => {
     await emit("agent.turn.after", { agent, turnId: "t7", outcome: { kind: "completed" }, timeline: [] });
     expect(readTurn).toHaveBeenCalledWith(expect.anything(), "a1", "t7");
     expect(store.get("a1")).toMatchObject({ reason: "finished", detail: "I fixed auth.ts and added a test." });
+  });
+});
+
+describe("cancelling stale summaries (#145 review)", () => {
+  function hangingSummary() {
+    let seen: AbortSignal | undefined;
+    const summarize: SummarizeMock = vi.fn((_request: SummaryRequest, deps: SummarizerDeps) => {
+      seen = deps.signal;
+      return new Promise<Summary>((_resolve, reject) => {
+        deps.signal?.addEventListener("abort", () => reject(new Error("cancelled")));
+      });
+    });
+    return { summarize, signal: () => seen };
+  }
+
+  it("aborts the summary in flight when the agent starts a new turn", async () => {
+    const h = hangingSummary();
+    const t = setup({ summarize: h.summarize });
+    await t.emit("agent.turn.after", { agent, turnId: "t1", outcome: { kind: "completed" }, timeline });
+    await settle();
+    expect(h.signal()?.aborted).toBe(false);
+    await t.emit("agent.turn.before", { agent, turnId: "t2" });
+    expect(h.signal()?.aborted).toBe(true);
+  });
+
+  it("aborts the summary in flight when the agent is archived", async () => {
+    const h = hangingSummary();
+    const t = setup({ summarize: h.summarize });
+    await t.emit("agent.turn.after", { agent, turnId: "t1", outcome: { kind: "completed" }, timeline });
+    await settle();
+    await t.emit("agent.archive.after", { agent, archivedAt: "now" });
+    expect(h.signal()?.aborted).toBe(true);
+  });
+
+  it("aborts summaries in flight when the plugin unloads", async () => {
+    const h = hangingSummary();
+    const t = setup({ summarize: h.summarize });
+    await t.emit("agent.turn.after", { agent, turnId: "t1", outcome: { kind: "completed" }, timeline });
+    await settle();
+    t.cleanup();
+    expect(h.signal()?.aborted).toBe(true);
   });
 });

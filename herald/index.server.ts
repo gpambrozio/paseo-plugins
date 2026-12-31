@@ -7,6 +7,7 @@ import { dataPath, migrateLegacyData } from "./server/data-dir";
 import { registerHooks } from "./server/hooks";
 import { kokoroAvailable, readKokoroVoices, renderWithKokoro } from "./server/kokoro";
 import { Liveness } from "./server/liveness";
+import { ProviderHealthTracker } from "./server/provider-health";
 import { listSayVoices, renderWithSay, sayAvailable } from "./server/say";
 import { AttentionStore } from "./server/store";
 import { summarize } from "./server/summarize";
@@ -36,9 +37,14 @@ export default function contribute(server: PluginServerContext) {
   // Hooks hear an agent move on; they do not hear a session close. The list
   // asks the daemon about each entry's agent before handing it out.
   const liveness = new Liveness();
+  const health = new ProviderHealthTracker();
   server.handle(listAttention, async (_input, { paseo }) => ({ entries: await liveness.visible(store, paseo) }));
   server.handle(readConfig, () => readHeraldConfig());
-  server.handle(writeConfig, (config) => writeHeraldConfig(config));
+  server.handle(writeConfig, async (config) => {
+    const saved = await writeHeraldConfig(config);
+    health.reset();
+    return saved;
+  });
 
   // The daemon renders speech with `say` (macOS) or `kokoro` (local neural TTS);
   // the app plays the bytes. Unavailable: the client falls back to the browser voice.
@@ -77,6 +83,7 @@ export default function contribute(server: PluginServerContext) {
     store,
     readConfig: readHeraldConfig,
     summarize,
+    health,
     liveHelpers,
   });
 

@@ -25,6 +25,7 @@ import type {
 
 import {
   announceKeyFor,
+  normalizeProviderModel,
   type AttentionEntry,
   type AttentionReason,
   type HeraldConfig,
@@ -34,6 +35,7 @@ import { isAgentRunning } from "./liveness";
 import type { AttentionStore } from "./store";
 import { readEndedTurn } from "./turn";
 import { HELPER_TITLE, type Summary, type SummaryRequest, type SummarizerDeps } from "./summarize";
+import type { ProviderHealthTracker } from "./provider-health";
 import { createWorkspaceTitleLookup, type WorkspaceTitleLookup } from "./workspaces";
 import {
   describePermission,
@@ -57,6 +59,8 @@ export interface HookDeps {
   /** What was said in the turn that ended; the event carries none of it. */
   readTurn?: (paseo: PaseoApi, agentId: string, turnId: string | null) => Promise<AgentTimelineItem[]>;
   now?: () => Date;
+  /** Shared health tracker for pre-flight checks and cooldowns. */
+  health?: ProviderHealthTracker;
   /** How many helpers may be writing at once; more agents than this wait their turn. */
   maxConcurrent?: number;
   /**
@@ -165,7 +169,14 @@ export function registerHooks(server: PluginLifecycleRegistration, deps: HookDep
   /** The agent unmistakably moved on: a new turn, or gone for good. */
   function movedOn(agentId: string): void {
     generations.set(agentId, generationOf(agentId) + 1);
+    // A summary still being written for this agent is no longer wanted: stop
+    // its failover chain instead of letting the remaining providers run.
+    for (const controller of summariesInFlight.get(agentId) ?? []) controller.abort();
+    summariesInFlight.delete(agentId);
   }
+
+  /** Abort controllers of the summaries being written, by the agent they describe. */
+  const summariesInFlight = new Map<string, Set<AbortController>>();
 
   function markResolved(key: string): void {
     resolvedRequests.add(key);
@@ -247,6 +258,34 @@ export function registerHooks(server: PluginLifecycleRegistration, deps: HookDep
       return;
     }
     const paseo: PaseoApi = context.paseo;
+    if (normalizeProviderModel(config.summarizer.provider) === null) {
+      // Saved primary model is invalid/suppressed: do not spawn any helper or
+      // fall back to defaults/alternate pools.
+      const invalid: AttentionEntry = {
+        ...base,
+        summary: {
+          status: "failed",
+          error: 'Invalid summary model configured; expected "provider/model" format.',
+          fallback: fallbackSpeech(base),
+        },
+      };
+      if (reason === "finished") {
+        const generation = generationOf(agent.id);
+        void outran(agent.id, generation, paseo, true)
+          .then((stale) => {
+            if (stale) return;
+            deps.store.upsert(invalid);
+            void publish(paseo, invalid);
+          })
+          .catch((error: unknown) => {
+            console.error(`[herald] could not check liveness for agent ${agent.id}:`, error);
+          });
+        return;
+      }
+      deps.store.upsert(invalid);
+      void publish(paseo, invalid);
+      return;
+    }
     const pending: AttentionEntry = { ...base, summary: { status: "pending" } };
     deps.store.upsert(pending);
     void publish(paseo, pending);
@@ -259,6 +298,10 @@ export function registerHooks(server: PluginLifecycleRegistration, deps: HookDep
         return;
       }
       const generation = generationOf(agent.id);
+      const controller = new AbortController();
+      const inFlight = summariesInFlight.get(agent.id) ?? new Set<AbortController>();
+      inFlight.add(controller);
+      summariesInFlight.set(agent.id, inFlight);
       let summary: Summary | null = null;
       let failure: string | null = null;
       try {
@@ -280,15 +323,22 @@ export function registerHooks(server: PluginLifecycleRegistration, deps: HookDep
           {
             paseo,
             provider: config.summarizer.provider,
+            fallbackProviders: config.summarizer.fallbackProviders,
+            inheritMetadataProviders: config.summarizer.inheritMetadataProviders,
+            ...(deps.health === undefined ? {} : { health: deps.health }),
             timeoutMs: config.summarizer.timeoutMs,
             prompt: config.summarizer.prompt,
             deleteHelper: config.cleanup.deleteHelpers,
             onHelperCreated: rememberHelper,
+            signal: controller.signal,
           },
         );
       } catch (error) {
         failure = error instanceof Error ? error.message : String(error);
         console.error(`[herald] summary for agent ${agent.id} failed: ${failure}`);
+      } finally {
+        inFlight.delete(controller);
+        if (inFlight.size === 0 && summariesInFlight.get(agent.id) === inFlight) summariesInFlight.delete(agent.id);
       }
 
       // Checked after the summary rather than before it: writing one takes
@@ -427,5 +477,9 @@ export function registerHooks(server: PluginLifecycleRegistration, deps: HookDep
   return () => {
     for (const unsubscribe of unsubscribers) unsubscribe();
     queue.length = 0;
+    for (const controllers of summariesInFlight.values()) {
+      for (const controller of controllers) controller.abort();
+    }
+    summariesInFlight.clear();
   };
 }

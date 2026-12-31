@@ -32,3 +32,15 @@ export type AgentTimelineItem = TimelineEntry["item"];
 
 export type AgentPermissionRequest =
   PluginHookEvents["agent.permission.before"]["request"];
+
+export type ProviderAvailabilityResult = Awaited<
+  ReturnType<PaseoApi["providers"]["listAvailable"]>
+>;
+
+export type ProviderUsageResult = Awaited<
+  ReturnType<PaseoApi["providers"]["listUsage"]>
+>;
+
+export type DaemonConfigResult = Awaited<
+  ReturnType<PaseoApi["config"]["get"]>
+>;
