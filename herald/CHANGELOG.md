@@ -7,6 +7,19 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every version
 as `@gpambrozio/paseo-herald` and tagged here, so a version is something to install and a line to
 read before you move.
 
+## [0.11.0] — 2026-12-31
+
+### Fixed
+
+- **A missing daemon speech engine is no longer asked to render every announcement.** With `kokoro`
+  (or `say` on a host that does not have it) selected but not installed on the daemon, every
+  announcement called `renderSpeech`, which failed and made the daemon log an error each time. The
+  announcer now checks whether the engine is installed and remembers when it is not, using the
+  browser voice until the speech settings change, *Test voice* is pressed, or the plugin reloads.
+  *Test voice* clears that memory when the test itself runs, so a check already in progress cannot
+  mark the engine missing again first, and an announcement stays quiet if this device is muted or
+  the client unloads while the availability check is waiting. (#144)
+
 ## [0.10.0] — 2026-12-23
 
 ### Added
